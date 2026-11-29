@@ -20,9 +20,10 @@ from pathlib import Path
 
 import pytest
 
+from agentb import stick as stickmod
 from agentb.facts_store import FactsStore
-from agentb.stick import (FolderCap, StickApplyError, init_stick, repair_manifest,
-                          sync, verify_manifest)
+from agentb.stick import (ENC_MAGIC, FolderCap, StickApplyError, init_stick,
+                          repair_manifest, sync, unlock_stick, verify_manifest)
 from agentb.stick_facts import FACTS_REL, HISTORY_REL, dump_facts, dump_history
 
 NOCAP = FolderCap("ext4", None, "test")
@@ -232,6 +233,41 @@ def test_a_crash_after_any_one_stick_write_loses_nothing(tmp_path, monkeypatch,
     verify_manifest(cs)                              # and the stick is whole
     assert not list((cs / "state").glob("apply-*.json"))
 
+
+# Review of #7307 (#7334): our own stick is encrypted, so the whole matrix
+# runs again on a stick born encrypted with both hosts enrolled.
+PASS = "correct horse battery staple"
+FAST_KDF = {"name": "scrypt", "n": 1 << 12, "r": 8, "p": 1}
+
+
+def _encrypted_init(mount: Path) -> Path:
+    stick = stickmod.init_stick(mount, passphrase=PASS, kdf_params=FAST_KDF)
+    for host in ("a", "b"):                      # _base_world's two hosts
+        unlock_stick(stick, mount.parent / host, PASS)
+    return stick
+
+
+def _all_ciphertext(stick: Path) -> int:
+    n = 0
+    for sub in ("memories", "facts", "state/conflicts"):
+        for p in (stick / sub).rglob("*"):
+            if p.is_file():
+                assert p.read_bytes().startswith(ENC_MAGIC), p
+                n += 1
+    return n
+
+
+@pytest.mark.parametrize("recover", ["repair", "resume"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_an_encrypted_crash_after_any_one_stick_write_loses_nothing(
+        tmp_path, monkeypatch, kind, recover):
+    monkeypatch.setitem(globals(), "init_stick", _encrypted_init)
+    test_a_crash_after_any_one_stick_write_loses_nothing(
+        tmp_path, monkeypatch, kind, recover)
+    for root in ("ref", "crash"):
+        stick = tmp_path / root / "usb" / "cortex"
+        assert json.loads((stick / "passport.json").read_text()).get("enc")
+        assert _all_ciphertext(stick) >= 5      # 3 memories, t.jsonl, facts
 
 
 def test_the_reference_runs_do_what_each_kind_says(tmp_path):

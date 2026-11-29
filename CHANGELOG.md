@@ -75,18 +75,18 @@ plan, and the plan comes before the brain git sync. So a trajectory that a
 live session appends during a slow brain push waits for the next sync
 (PARTIAL, nothing lost) more often than before.
 
-**Known gaps (found in review, not fixed yet).** (1) A resume can still end
-TORN in one corner. The first stopped sync had already written a listed
-file; the resuming sync cannot read that file's host copy, so it skips it
-while planning; and the resuming sync is then stopped too. Its marker
-replaces the first one and no longer names that file, so the next sync
-refuses the stick until `mnemo-cortex stick repair`. Nothing is lost, and
-repair recovers it as before. The fix is for a resumed sync's marker to keep
-naming every listed file whose stick copy is not the manifest's. (2) Tests:
-in review the crash-and-resume matrix also passed on an encrypted stick and
-on a real FAT32 image, but the suite itself runs it unencrypted on the test
-machine's own file system. The fact-history plan entry has no test of its
-own (the marker update right before that write covers it).
+**Known gaps (found in review).** Closed: a resume no longer ends TORN
+when the first stopped sync had already written a listed file, the resuming
+sync could not read that file's host copy, and the resuming sync was then
+stopped too. The resuming sync's plan now keeps the entry for what the stick
+holds, so its marker still names that file. On a stick a stopped sync left,
+a listed file that reads at the start of a sync but not a moment later now
+stops the sync by name instead of being skipped (a skip would keep the old
+hash for a file that may hold the new one); on a whole stick it is still a
+skip. The crash-and-resume
+matrix now also runs on an encrypted stick, and the fact-history plan entry
+has its own test. Still open: the suite runs the matrix on the test
+machine's own file system; FAT32 was checked by hand on a real image.
 
 **Not changed.** `stick repair`, the schema, and the folder layout. A really
 yanked stick also keeps its `state/lock` file. A sync within the hour after

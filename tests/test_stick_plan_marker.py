@@ -19,9 +19,10 @@ import pytest
 
 from agentb import stick as stickmod
 from agentb.facts_store import FactsStore
-from agentb.stick import (FolderCap, StickApplyError, StickError, init_stick,
-                          repair_manifest, sync, verify_manifest)
-from agentb.stick_facts import FACTS_REL
+from agentb.stick import (ENC_MAGIC, FolderCap, StickApplyError, StickError,
+                          init_stick, repair_manifest, sync, unlock_stick,
+                          verify_manifest)
+from agentb.stick_facts import FACTS_REL, HISTORY_REL
 
 NOCAP = FolderCap("ext4", None, "test")
 MEM = "memories/cc/memory"
@@ -196,6 +197,285 @@ def test_a_skip_while_resuming_lists_what_is_on_the_stick(tmp_path, monkeypatch,
     want = '{"v": "late"}' if why == "server_wrote_it" else None
     got = (stick / MEM / f"{0:016x}.json").read_text()
     assert got == (want or f0.read_text())
+
+
+def test_x1_a_plan_time_skip_of_a_landed_file_then_a_second_stop(tmp_path, monkeypatch):
+    """Review X1 (#7334): f0 landed, then on the resume f0's HOST copy is
+    unreadable, so the PLAN pass skips it too. The resumed pass stops
+    before its commit. Its marker must still name f0, or the stick is TORN;
+    the state line counts f0 as no write; a later sync loses nothing."""
+    if os.name == "nt" or os.geteuid() == 0:
+        pytest.skip("chmod 000 is not a read denial here")
+    host, stick = _edited_and_stopped(tmp_path, monkeypatch)    # f0 landed
+    f0 = host / "agents/cc/memory" / f"{0:016x}.json"
+    os.chmod(f0, 0)
+    try:
+        if os.access(f0, os.R_OK):              # vfat: chmod is a no-op
+            pytest.skip("chmod 000 is not a read denial on this filesystem")
+        _fail_on_nth_transfer(monkeypatch, 1)                   # land nothing
+        with pytest.raises(StickApplyError, match="None of the 2 planned"):
+            sync(host, stick, **KW)
+    finally:
+        monkeypatch.undo()
+        os.chmod(f0, 0o644)
+    verify_manifest(stick)                                      # not TORN
+    rep = sync(host, stick, **KW)
+    assert not rep.skipped and _gen(stick) == 2
+    assert not list((stick / "state").glob("apply-*.json"))
+    for i in range(3):
+        name = f"{i:016x}.json"
+        assert ((stick / MEM / name).read_text()
+                == (host / "agents/cc/memory" / name).read_text())
+        assert json.loads((stick / MEM / name).read_text())["v"] == 2
+
+
+def test_x1_a_landed_delete_then_an_unreadable_host_copy(tmp_path, monkeypatch):
+    """X1's delete twin: the stopped pass removed f0 from the stick, then
+    the host grows an unreadable f0. The plan skips it; the resumed pass
+    stops; the stick is still resumable and f0's new words survive."""
+    if os.name == "nt" or os.geteuid() == 0:
+        pytest.skip("chmod 000 is not a read denial here")
+    stick = _stick(tmp_path)
+    host = _host(tmp_path, 3)
+    sync(host, stick, **KW)
+    mem = host / "agents/cc/memory"
+    f0 = mem / f"{0:016x}.json"
+    f0.unlink()                                                 # delete lands first
+    for i in (1, 2):
+        (mem / f"{i:016x}.json").write_text(json.dumps({"id": i, "v": 2}))
+    _fail_on_nth_transfer(monkeypatch, 1)
+    with pytest.raises(StickApplyError):
+        sync(host, stick, **KW)
+    monkeypatch.undo()
+    assert not (stick / MEM / f0.name).exists()
+    f0.write_text('{"v": "new"}')
+    os.chmod(f0, 0)
+    try:
+        if os.access(f0, os.R_OK):
+            pytest.skip("chmod 000 is not a read denial on this filesystem")
+        _fail_on_nth_transfer(monkeypatch, 1)
+        with pytest.raises(StickApplyError, match="None of the 2 planned"):
+            sync(host, stick, **KW)
+    finally:
+        monkeypatch.undo()
+        os.chmod(f0, 0o644)
+    verify_manifest(stick)                                      # not TORN
+    sync(host, stick, **KW)
+    sync(host, stick, **KW)
+    assert (stick / MEM / f0.name).read_text() == '{"v": "new"}'
+    assert not list((stick / "state").glob("apply-*.json"))
+
+
+def _lose_after(monkeypatch, fn_name: str, path: Path) -> None:
+    """chmod 000 `path` right after stickmod.<fn_name> returns."""
+    real = getattr(stickmod, fn_name)
+
+    def then_lose_it(*a, **kw):
+        out = real(*a, **kw)
+        os.chmod(path, 0)
+        return out
+    monkeypatch.setattr(stickmod, fn_name, then_lose_it)
+
+
+def _chmod_denies(path: Path) -> bool:
+    os.chmod(path, 0)
+    denied = not os.access(path, os.R_OK)       # vfat: chmod is a no-op
+    os.chmod(path, 0o644)
+    return denied
+
+
+@pytest.mark.parametrize("when", ["after_verify", "after_the_plan"])
+def test_a_landed_listed_file_unreadable_mid_sync_stops_by_name(tmp_path, monkeypatch, when):
+    """#7334 leg 3: f0 landed; it reads at verify, then not at a scan (the
+    plan's, or the apply's). Skipped, the commit would keep the old hash for
+    a file that holds the landed one (TORN). It stops by name instead, and
+    the stick stays resumable."""
+    if os.name == "nt" or os.geteuid() == 0:
+        pytest.skip("chmod 000 is not a read denial here")
+    host, stick = _edited_and_stopped(tmp_path, monkeypatch)    # f0 landed
+    s0 = stick / MEM / f"{0:016x}.json"
+    if not _chmod_denies(s0):
+        pytest.skip("chmod 000 is not a read denial on this filesystem")
+    before = {q.relative_to(stick).as_posix(): q.read_bytes()
+              for q in stick.rglob("*") if q.is_file()}
+    _lose_after(monkeypatch, "verify_manifest" if when == "after_verify"
+                else "_write_marker", s0)
+    want = StickError if when == "after_verify" else StickApplyError
+    try:
+        with pytest.raises(want, match=rf"cannot be read on the stick: {MEM}/{0:016x}\.json") as ei:
+            sync(host, stick, **KW)
+    finally:
+        monkeypatch.undo()
+        os.chmod(s0, 0o644)
+    if when == "after_verify":                  # refused before any write
+        assert type(ei.value) is StickError
+        assert {q.relative_to(stick).as_posix(): q.read_bytes()
+                for q in stick.rglob("*") if q.is_file()} == before
+    else:
+        assert "SYNC STOPPED PART-WAY" in str(ei.value)
+    verify_manifest(stick)                                      # not TORN
+    sync(host, stick, **KW)
+    assert _gen(stick) == 2
+    assert all(json.loads(q.read_text())["v"] == 2 for q in (stick / MEM).iterdir())
+
+
+def test_a_listed_file_unreadable_mid_sync_on_a_whole_stick_is_skipped(tmp_path, monkeypatch):
+    """The control: no stopped sync, so verify proved the stick copy is the
+    listed one; a moment's lock (antivirus, say) is a skip, never a stop."""
+    if os.name == "nt" or os.geteuid() == 0:
+        pytest.skip("chmod 000 is not a read denial here")
+    stick = _stick(tmp_path)
+    host = _host(tmp_path, 3)
+    sync(host, stick, **KW)
+    s0 = stick / MEM / f"{0:016x}.json"
+    if not _chmod_denies(s0):
+        pytest.skip("chmod 000 is not a read denial on this filesystem")
+    (host / "agents/cc/memory" / f"{1:016x}.json").write_text('{"v": 2}')
+    _lose_after(monkeypatch, "verify_manifest", s0)
+    try:
+        rep = sync(host, stick, **KW)
+    finally:
+        monkeypatch.undo()
+        os.chmod(s0, 0o644)
+    assert rep.skipped == [f"{MEM}/{0:016x}.json"] and _gen(stick) == 2
+    verify_manifest(stick)
+
+
+def test_a_landed_new_file_unreadable_on_the_stick_is_skipped_harmlessly(tmp_path, monkeypatch):
+    """#7334 leg 3: a NEW file the stopped pass landed is not in the
+    manifest, so verify does not read it and its unreadable stick copy is
+    skipped as unknown. The commit leaves it unlisted (not TORN) and the
+    next sync lists it."""
+    if os.name == "nt" or os.geteuid() == 0:
+        pytest.skip("chmod 000 is not a read denial here")
+    stick = _stick(tmp_path)
+    host = _host(tmp_path, 2)
+    sync(host, stick, **KW)
+    mem = host / "agents/cc/memory"
+    new = mem / ("0" * 15 + "0.new.json")                       # sorts first
+    new.write_text('{"v": "new"}')
+    (mem / f"{1:016x}.json").write_text('{"v": 2}')
+    _fail_on_nth_transfer(monkeypatch, 2)
+    with pytest.raises(StickApplyError):
+        sync(host, stick, **KW)
+    monkeypatch.undo()
+    sn = stick / MEM / new.name
+    assert sn.read_text() == '{"v": "new"}'                     # it landed
+    os.chmod(sn, 0)
+    try:
+        if os.access(sn, os.R_OK):
+            pytest.skip("chmod 000 is not a read denial on this filesystem")
+        rep = sync(host, stick, **KW)
+    finally:
+        os.chmod(sn, 0o644)
+    assert rep.skipped == [f"{MEM}/{new.name}"] and _gen(stick) == 2
+    verify_manifest(stick)
+    sync(host, stick, **KW)
+    listed = json.loads((stick / "manifest.json").read_text())["files"]
+    assert f"{MEM}/{new.name}" in listed and _gen(stick) == 3
+
+
+def test_m13_the_first_marker_names_the_fact_files(tmp_path, monkeypatch):
+    """M13: the plan pass records the facts AND fact-history entries a real
+    run writes, so the marker names both before the first write and is
+    written once (without it the drift hook rewrites it mid-apply)."""
+    stick = _stick(tmp_path)
+    host = _host(tmp_path, 1)
+    sync(host, stick, **dict(KW, facts=True))
+    FactsStore(host / "facts.sqlite").save(
+        entity="lab", attribute="new", value="v", confidence="high_probability",
+        evidence_source="test")
+    real, seen = stickmod._write_marker, []
+
+    def record(path, obj):
+        seen.append(sorted(obj["files"]))
+        real(path, obj)
+    monkeypatch.setattr(stickmod, "_write_marker", record)
+    sync(host, stick, **dict(KW, facts=True))
+    assert seen == [sorted([FACTS_REL, HISTORY_REL])]
+
+
+# ── the same stops on an ENCRYPTED stick (ours is one; review of #7307) ──
+
+PASS = "correct horse battery staple"
+FAST_KDF = {"name": "scrypt", "n": 1 << 12, "r": 8, "p": 1}
+
+
+def _enc_world(tmp_path):
+    a, b, mount = tmp_path / "a", tmp_path / "b", tmp_path / "usb"
+    for q in (a, b, mount):
+        q.mkdir()
+    stick = init_stick(mount, passphrase=PASS, kdf_params=FAST_KDF)
+    for h in (a, b):
+        unlock_stick(stick, h, PASS)
+    _host(tmp_path, 3, "a")
+    return a, b, stick
+
+
+def _all_ciphertext(stick: Path) -> int:
+    files = [q for q in (stick / "memories").rglob("*") if q.is_file()]
+    assert all(q.read_bytes().startswith(ENC_MAGIC) for q in files), files
+    return len(files)
+
+
+def test_encrypted_two_stops_then_the_other_host_resumes(tmp_path, monkeypatch):
+    a, b, stick = _enc_world(tmp_path)
+    kb = dict(KW, host_id="host-b")
+    sync(a, stick, **KW)
+    sync(b, stick, **kb)
+    for q in (a / "agents/cc/memory").iterdir():
+        q.write_text(json.dumps({"id": q.stem, "v": 2}))
+    _fail_on_nth_transfer(monkeypatch, 2)
+    with pytest.raises(StickApplyError):
+        sync(a, stick, **KW)
+    monkeypatch.undo()
+    (a / "agents/cc/memory" / f"{0:016x}.json").write_text(json.dumps({"id": 0, "v": 3}))
+    _fail_on_nth_transfer(monkeypatch, 1)
+    with pytest.raises(StickApplyError):
+        sync(a, stick, **KW)
+    monkeypatch.undo()
+    verify_manifest(stick)                                      # resumable after two stops
+    rb = sync(b, stick, **kb)                                   # the OTHER host resumes
+    assert any("resuming" in w for w in rb.warnings)
+    sync(a, stick, **KW)
+    sync(b, stick, **kb)
+    ra = sync(a, stick, **KW)
+    assert not (ra.to_stick or ra.to_host or ra.conflicts or ra.skipped)
+    got = sorted(json.loads(q.read_text())["v"] for q in (b / "agents/cc/memory").iterdir())
+    assert got == [2, 2, 3]
+    assert _all_ciphertext(stick) == 3
+    assert not list((stick / "state").glob("apply-*.json"))
+
+
+def test_encrypted_merged_jsonl_is_the_same_bytes_and_does_not_bounce(tmp_path):
+    a, b, stick = _enc_world(tmp_path)
+    kb = dict(KW, host_id="host-b")
+    ta = a / "agents/cc/trajectories/t.jsonl"
+    ta.parent.mkdir(parents=True)
+    ta.write_bytes(b'{"id": "t1"}\n')
+    sync(a, stick, **KW)
+    sync(b, stick, **kb)
+    tb = b / "agents/cc/trajectories/t.jsonl"
+    with open(ta, "ab") as f:
+        f.write(b'{"id": "from-a"}\n')
+    with open(tb, "ab") as f:
+        f.write(b'{"id": "from-b"}\n')
+    sync(a, stick, **KW)
+    sync(b, stick, **kb)                                        # the merge
+    sp = stick / TRAJ / "t.jsonl"
+    merged = sp.read_bytes()
+    assert merged.startswith(ENC_MAGIC) and b"from-b" not in merged
+    host_bytes = tb.read_bytes()
+    assert b"\r" not in host_bytes
+    assert {json.loads(l)["id"] for l in host_bytes.decode().splitlines()} == {
+        "t1", "from-a", "from-b"}
+    assert stickmod.codec_for_stick(stick, b).encode(host_bytes) == merged
+    r2 = sync(b, stick, **kb)                                   # no bounce
+    assert not (r2.to_stick or r2.to_host) and sp.read_bytes() == merged
+    sync(a, stick, **KW)
+    assert ta.read_bytes() == host_bytes and sp.read_bytes() == merged
+    r3 = sync(a, stick, **KW)
+    assert not (r3.to_stick or r3.to_host)
 
 
 def test_a_second_stop_with_a_new_plan_for_a_landed_file(tmp_path, monkeypatch):

@@ -890,6 +890,7 @@ def sync_channel(
     dry_run: bool = False,
     scanned: Optional[dict] = None,
     plan_scan: Optional[dict] = None,
+    resuming: bool = False,
 ) -> dict[str, dict]:
     """3-way merge of one channel. Returns the channel's new base inventory
     and updates manifest_files (keyed by stick-relative path) in place.
@@ -898,6 +899,7 @@ def sync_channel(
     pass saw them (the plan pass records it). plan_scan: that record; the
     apply pass skips any key whose hashes moved since the plan, so it writes
     only what the plan marker and the folder-cap check counted.
+    resuming: a stopped sync's plan marker is live (verify accepted it).
 
     On an encrypted stick every hash here — host scan, stick scan, base,
     manifest — is a CIPHERTEXT hash; the host scan encrypts in memory to
@@ -920,6 +922,17 @@ def sync_channel(
         unreadable[rel] = (f"{unreadable[rel]}; on the stick ({why})"
                            if rel in unreadable
                            else f"unreadable on the stick ({why})")
+    # On a resumed stick, a LISTED stick file that read at verify and not at
+    # this scan stops the sync by name (#7334 leg 3): a stopped pass may have
+    # landed a write there, and a skip would commit the old hash (TORN).
+    # Not resuming, verify proved it holds the listed hash: the skip is true.
+    listed_bad = sorted(r for r in stick_bad if _mkey(ch, r) in manifest_files)
+    if resuming and listed_bad:
+        raise StickError(
+            "a file the manifest lists, which a stopped sync may have "
+            "written, cannot be read on the stick: "
+            + "; ".join(f"{_mkey(ch, r)} ({stick_bad[r]})"
+                        for r in listed_bad[:5]))
 
     # Mass-delete guard: count deletions this sync WOULD apply on each side.
     host_dels = [r for r in base if r not in host and r in stick
@@ -947,7 +960,10 @@ def sync_channel(
         already replaced or removed (verify accepted it through the plan
         marker) gets the manifest entry of what is on the stick now, or
         the commit would list a hash the stick no longer holds (TORN). The
-        base stays, so the next sync merges it as changed on the stick."""
+        base stays, so the next sync merges it as changed on the stick.
+        The plan pass (dry, on its scratch manifest) does the same, so the
+        plan marker names that file too (review X1, #7334): a resumed pass
+        that stops again is then still resumable."""
         key = f"{ch.name}/{rel}"
         report.skipped.append(key)
         report.skip_reasons[key] = why
@@ -955,7 +971,7 @@ def sync_channel(
             new_base[rel] = base[rel]
         mk = _mkey(ch, rel)
         listed = manifest_files.get(mk)
-        if (not dry_run and rel not in stick_bad and isinstance(listed, dict)
+        if (rel not in stick_bad and isinstance(listed, dict)
                 and listed.get("sha256") != stick.get(rel)):
             if stick.get(rel) is None:
                 manifest_files.pop(mk, None)
@@ -1787,7 +1803,7 @@ def sync(
         for ch in channels:
             sync_channel(ch, base_all.get(ch.name, {}), plan_files,
                          plan, codec=codec, force=force, dry_run=True,
-                         scanned=plan_scan)
+                         scanned=plan_scan, resuming=bool(resume))
         def _brain(rep: SyncReport, dry: bool = False) -> None:
             assert brain_repo is not None   # callers gate on `if brain_repo`
             if codec.encrypted:
@@ -1895,6 +1911,7 @@ def sync(
                 new_base_all[ch.name] = sync_channel(
                     ch, base_all.get(ch.name, {}), manifest_files, report,
                     codec=codec, force=force, plan_scan=plan_scan,
+                    resuming=bool(resume),
                 )
             report.index_cleanup = _index_cleanup(report)
 
