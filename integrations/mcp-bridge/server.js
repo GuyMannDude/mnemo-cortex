@@ -445,8 +445,7 @@ function localTimestamp() {
          `${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
 }
 
-function localDateOnly() {
-  const d = new Date();
+function localDateOnly(d = new Date()) {
   const pad = (n) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
@@ -1583,7 +1582,9 @@ async function _runStartup({ effectiveAgentId, sessionPrefix, identityHeader, la
         }).trim();
         if (ct) {
           const ageDays = (Date.now() / 1000 - Number(ct)) / 86400;
-          const when = new Date(Number(ct) * 1000).toISOString().slice(0, 10);
+          // Local date, like the boot's "Today" line: a UTC date reads as
+          // "tomorrow" on an evening commit west of Greenwich.
+          const when = localDateOnly(new Date(Number(ct) * 1000));
           const rounded = Math.round(ageDays);
           if (ageDays > LANE_BEHIND_DAYS) {
             parts.unshift(
