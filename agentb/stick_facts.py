@@ -48,6 +48,7 @@ from typing import Optional
 
 from agentb.facts_store import _CONFIDENCE_RANK, MEMORY_ENTITY_PREFIX, FactsStore
 from agentb.fsutil import atomic_write_bytes
+from agentb.stick import StickError
 
 FACTS_REL = "facts/facts.jsonl"
 HISTORY_REL = "facts/fact_history.jsonl"
@@ -198,15 +199,19 @@ def apply_to_host(db_path: Path, winners: list[dict],
 
 
 def sync_facts(db_path: Path, stick: Path, codec, stick_id: str,
-               manifest_files: dict, *, dry_run: bool = False
-               ) -> tuple[int, int, str, int]:
+               manifest_files: dict, *, dry_run: bool = False,
+               before_write=None) -> tuple[int, int, str, int]:
     """Merge host facts.sqlite ↔ stick facts JSONL. Returns
     (applied_to_host, sent_to_stick, canonical_sha_or_empty, payload_bytes).
 
     Skips silently only when NEITHER side has facts (nothing to courier).
     The stick file is manifest-covered like every other truth file; callers
     update manifest_files with the returned sha and size the free-space
-    preflight with payload_bytes."""
+    preflight with payload_bytes.
+
+    A dry run records in manifest_files the entry a real run would write
+    (the sync's plan marker is built from it); before_write(rel, sha), when
+    given, runs right before the stick file is replaced."""
     host_list = dump_facts(db_path)
     stick_list = load_stick_facts(stick, codec)
     if not host_list and not stick_list:
@@ -222,10 +227,13 @@ def sync_facts(db_path: Path, stick: Path, codec, stick_id: str,
 
     payload = codec.encode(_encode_jsonl(winners))
     sha = hashlib.sha256(payload).hexdigest()
+    prev = manifest_files.get(FACTS_REL, {})
     if dry_run:
+        if to_stick or prev.get("sha256") != sha:
+            manifest_files[FACTS_REL] = {"sha256": sha,
+                                         "version": prev.get("version", 0) + 1}
         return (to_host, to_stick, sha, len(payload))
 
-    prev = manifest_files.get(FACTS_REL, {})
     if not to_host and not to_stick and prev.get("sha256") == sha:
         return (0, 0, sha, len(payload))       # settled — no writes, no churn
 
@@ -236,9 +244,11 @@ def sync_facts(db_path: Path, stick: Path, codec, stick_id: str,
         # next sync (idempotent re-merge) rather than tearing.
         p = stick / FACTS_REL
         p.parent.mkdir(parents=True, exist_ok=True)
+        if before_write:
+            before_write(FACTS_REL, sha)
         atomic_write_bytes(p, payload)
         if hashlib.sha256(p.read_bytes()).hexdigest() != sha:
-            raise RuntimeError(f"Readback verify FAILED writing {p}")
+            raise StickError(f"Readback verify FAILED writing {p}")
         manifest_files[FACTS_REL] = {
             "sha256": sha,
             "version": prev.get("version", 0) + 1,
@@ -315,8 +325,8 @@ def load_stick_history(stick: Path, codec) -> list[dict]:
 
 
 def sync_fact_history(db_path: Path, stick: Path, codec,
-                      manifest_files: dict, *, dry_run: bool = False
-                      ) -> tuple[int, int, str, int]:
+                      manifest_files: dict, *, dry_run: bool = False,
+                      before_write=None) -> tuple[int, int, str, int]:
     """Set-union merge of origin audit rows host ↔ stick. Returns
     (imported_to_host, sent_to_stick, canonical_sha_or_empty, payload_bytes)
     — the same shape as sync_facts, and manifest-covered the same way.
@@ -340,11 +350,14 @@ def sync_fact_history(db_path: Path, stick: Path, codec,
         # Settled: the union IS the stick file, so its bytes are the payload
         # — no re-encrypt of the whole log just to learn nothing changed.
         sha = hashlib.sha256(stick_bytes).hexdigest()
-        if dry_run or prev.get("sha256") == sha:
+        if prev.get("sha256") == sha:
             return (0, 0, sha, len(stick_bytes))
     payload = codec.encode(_encode_history_jsonl(union))
     sha = hashlib.sha256(payload).hexdigest()
-    if dry_run:
+    if dry_run:       # as sync_facts: record the entry a real run writes
+        if to_stick or prev.get("sha256") != sha:
+            manifest_files[HISTORY_REL] = {"sha256": sha,
+                                           "version": prev.get("version", 0) + 1}
         return (len(to_host), to_stick, sha, len(payload))
     if not to_host and not to_stick and prev.get("sha256") == sha:
         return (0, 0, sha, len(payload))       # settled — no writes, no churn
@@ -369,9 +382,11 @@ def sync_fact_history(db_path: Path, stick: Path, codec,
     if to_stick or prev.get("sha256") != sha:
         p = stick / HISTORY_REL
         p.parent.mkdir(parents=True, exist_ok=True)
+        if before_write:
+            before_write(HISTORY_REL, sha)
         atomic_write_bytes(p, payload)
         if hashlib.sha256(p.read_bytes()).hexdigest() != sha:
-            raise RuntimeError(f"Readback verify FAILED writing {p}")
+            raise StickError(f"Readback verify FAILED writing {p}")
         manifest_files[HISTORY_REL] = {
             "sha256": sha,
             "version": prev.get("version", 0) + 1,

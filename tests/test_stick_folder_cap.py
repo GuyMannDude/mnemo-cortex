@@ -217,8 +217,9 @@ def _fail_on_third(monkeypatch, err, before_raise=None):
 
 def test_mid_apply_os_error_is_a_stick_error_saying_what_the_os_said(tmp_path, monkeypatch):
     """5 listed files, all edited on the host; the 3rd write is denied. The
-    error says the OS reason, that 2 listed files changed (TORN), and does
-    NOT call it a full folder: counting says it is not."""
+    error says the OS reason and that 2 of the 5 planned writes landed, and
+    does NOT call it a full folder: counting says it is not. Since #7307 the
+    2 landed files are not TORN: the next sync resumes and finishes."""
     stick = _stick(tmp_path)
     host = _host(tmp_path, 5)
     sync(host, stick, folder_cap=CAP30, **KW)
@@ -229,10 +230,17 @@ def test_mid_apply_os_error_is_a_stick_error_saying_what_the_os_said(tmp_path, m
         sync(host, stick, folder_cap=CAP30, **KW)
     msg = str(ei.value)
     assert "PermissionError errno 13" in msg and "Permission denied" in msg
-    assert "2 file(s) the manifest lists had been replaced or removed" in msg
-    assert "TORN" in msg and "still generation 1" in msg and "stick repair" in msg
+    assert "2 of 5 planned stick write(s) had landed (0 of them new file(s))" in msg
+    assert "still generation 1" in msg and "resumes" in msg
+    assert "TORN" not in msg and "stick repair" not in msg
     assert "full" not in msg.lower()
     assert _gen(stick) == 1 and not (stick / "state" / "lock").exists()
+    monkeypatch.undo()
+    rep = sync(host, stick, folder_cap=CAP30, **KW)     # resumes, no repair
+    assert any("interrupted at generation 1, resuming" in w for w in rep.warnings)
+    assert _gen(stick) == 2
+    assert all(json.loads(p.read_text())["v"] == 2
+               for p in (stick / MEM).iterdir())
 
 
 def test_mid_apply_new_files_only_is_not_torn(tmp_path, monkeypatch):
@@ -242,7 +250,7 @@ def test_mid_apply_new_files_only_is_not_torn(tmp_path, monkeypatch):
     with pytest.raises(StickApplyError) as ei:
         sync(host, stick, folder_cap=CAP30, **KW)
     msg = str(ei.value)
-    assert "2 new file(s) had reached the stick, none the manifest lists" in msg
+    assert "2 of 5 planned stick write(s) had landed (2 of them new file(s))" in msg
     assert "TORN" not in msg and "generation 0" in msg
 
 
@@ -352,7 +360,9 @@ def _fail_write_json_on(monkeypatch, name):
     monkeypatch.setattr(stickmod, "_write_json", write_json)
 
 
-def test_listed_file_replaced_then_commit_fails_is_torn(tmp_path, monkeypatch):
+def test_listed_file_replaced_then_commit_fails_resumes(tmp_path, monkeypatch):
+    """Was TORN until #7307: the replaced file sits at its planned hash, so
+    the stick verifies under the plan marker and the next sync finishes."""
     stick = _stick(tmp_path)
     host = _host(tmp_path, 3)
     sync(host, stick, folder_cap=NOCAP, **KW)
@@ -360,9 +370,13 @@ def test_listed_file_replaced_then_commit_fails_is_torn(tmp_path, monkeypatch):
     _fail_write_json_on(monkeypatch, "inventory-")
     with pytest.raises(StickApplyError) as ei:
         sync(host, stick, folder_cap=NOCAP, **KW)
-    assert "1 file(s) the manifest lists had been replaced" in str(ei.value)
-    with pytest.raises(StickError, match="TORN GENERATION"):   # and it really is
-        stickmod.verify_manifest(stick)
+    assert "1 of 1 planned stick write(s) had landed" in str(ei.value)
+    monkeypatch.undo()
+    resume: dict = {}
+    stickmod.verify_manifest(stick, resume)            # and it really does
+    assert resume == {"generation": 1, "landed": 1, "planned": 1}
+    sync(host, stick, folder_cap=NOCAP, **KW)
+    assert _gen(stick) == 2 and not list((stick / "state").glob("apply-*.json"))
 
 
 def test_a_host_only_conflict_restore_is_not_torn(tmp_path, monkeypatch):

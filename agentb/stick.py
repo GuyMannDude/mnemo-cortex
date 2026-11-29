@@ -375,12 +375,63 @@ def init_stick(mount: Path, name: str = "cortex-stick",
 
 # ── manifest (the commit point) ────────────────────────────────────────────
 
-def verify_manifest(stick: Path) -> dict:
+def _marker_path(stick: Path, generation: int) -> Path:
+    return stick / "state" / f"apply-{generation}.json"
+
+
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+
+
+def _load_marker(path: Path) -> Optional[dict]:
+    """The plan marker a sync wrote before its first apply write, or None.
+    A marker that cannot be read or is not the exact shape sync writes is
+    NO marker (#7306 condition 2): the stick is then judged as before."""
+    try:
+        obj = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(obj, dict) or type(obj.get("generation")) is not int:
+        return None
+    files = obj.get("files")
+    if not isinstance(files, dict):
+        return None
+    for v in files.values():
+        if not (isinstance(v, dict) and set(v) == {"from", "to"}
+                and all(x is None or (isinstance(x, str)
+                                      and _SHA256_HEX.fullmatch(x))
+                        for x in v.values())):
+            return None
+    return obj
+
+
+def _write_marker(path: Path, obj: dict) -> None:
+    """tmp + rename + readback, like every truth write on the stick."""
+    data = (json.dumps(obj, sort_keys=True) + "\n").encode("utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_bytes(path, data)
+    if sha256_file(path) != hashlib.sha256(data).hexdigest():
+        raise StickError(f"Readback verify FAILED writing the plan marker {path}")
+
+
+def _stick_sha(path: Path) -> Optional[str]:
+    return sha256_file(path) if path.is_file() else None
+
+
+def verify_manifest(stick: Path, resume: Optional[dict] = None) -> dict:
     """Check every manifest hash against the stick's actual files.
 
     A mismatch means a torn generation (yank mid-sync, bit rot, tampering) —
     refuse to sync rather than merge from a lying base. The manifest is
     written LAST during sync, so a clean manifest = a complete generation.
+
+    A sync that stopped part-way left its plan marker
+    (state/apply-<generation + 1>.json): a listed file then also passes at
+    the hash that sync planned for it (a planned delete may be missing),
+    because every apply write is one the finished sync would have made, or
+    at the stick hash that sync's plan read ("from": after a second stop,
+    a write the first stopped pass landed).
+    `resume`, when given, is filled with what the marker says. A file at a
+    third hash still refuses TORN.
     """
     manifest = _load_json(stick / "manifest.json", None)
     if manifest is None:
@@ -390,7 +441,13 @@ def verify_manifest(stick: Path) -> dict:
             "Stick schema is newer than this host's Cortex Stick tool — "
             "update mnemo-cortex on this machine before syncing."
         )
+    gen = manifest.get("generation", 0)
+    marker = _load_marker(_marker_path(stick, gen + 1))
+    if marker is not None and marker["generation"] != gen + 1:
+        marker = None
+    planned = marker["files"] if marker else {}
     bad = []
+    landed = 0
     for rel, meta in manifest.get("files", {}).items():
         sha = meta.get("sha256") if isinstance(meta, dict) else None
         p = stick / rel
@@ -398,10 +455,18 @@ def verify_manifest(stick: Path) -> dict:
             bad.append(f"malformed manifest entry: {rel}")
             continue
         try:
-            if not p.is_file():
-                bad.append(f"missing: {rel}")
-            elif sha256_file(p) != sha:
-                bad.append(f"hash mismatch: {rel}")
+            now = _stick_sha(p)
+            if now == sha:
+                continue
+            if rel in planned and now in (planned[rel]["to"],
+                                           planned[rel]["from"]):
+                # "to": this marker's write landed. "from": the stick hash
+                # this marker's plan read after verify had accepted it (a
+                # write an earlier stopped pass landed).
+                landed += now == planned[rel]["to"]
+                continue
+            bad.append(f"missing: {rel}" if now is None
+                       else f"hash mismatch: {rel}")
         except OSError as e:
             # a stick file nobody can read cannot be verified: refuse by name
             # (a clean StickError the watcher toasts), never a traceback
@@ -416,6 +481,10 @@ def verify_manifest(stick: Path) -> dict:
             f"stick's current contents as truth and rebuild the manifest — "
             f"the next sync then 3-way-merges from the repaired state."
         )
+    if marker is not None and resume is not None:
+        resume.update(generation=gen, landed=landed,
+                      planned=sum(1 for v in planned.values()
+                                  if v["from"] != v["to"]))
     return manifest
 
 
@@ -608,6 +677,11 @@ class SyncReport:
     # either way: touch neither side, carry the base and manifest entry
     # forward unchanged. A sync with any skip is PARTIAL (CLI exit 3).
     skip_reasons: dict[str, str] = field(default_factory=dict)
+    # Per channel: files on the stick the manifest did not list, taken into
+    # the manifest by this sync (a crashed pass's new files, or a stick
+    # copied by hand). Under-share is the only allowed failure: they are
+    # carried, and said (#7303 B1).
+    adopted: dict[str, int] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
     brain: str = "not configured"   # no brain_repo on this host
     facts_to_host: int = 0
@@ -814,9 +888,16 @@ def sync_channel(
     codec=None,
     force: bool = False,
     dry_run: bool = False,
+    scanned: Optional[dict] = None,
+    plan_scan: Optional[dict] = None,
 ) -> dict[str, dict]:
     """3-way merge of one channel. Returns the channel's new base inventory
     and updates manifest_files (keyed by stick-relative path) in place.
+
+    scanned: filled with {manifest key: (host hash, stick hash)} as this
+    pass saw them (the plan pass records it). plan_scan: that record; the
+    apply pass skips any key whose hashes moved since the plan, so it writes
+    only what the plan marker and the folder-cap check counted.
 
     On an encrypted stick every hash here — host scan, stick scan, base,
     manifest — is a CIPHERTEXT hash; the host scan encrypts in memory to
@@ -860,18 +941,39 @@ def sync_channel(
 
     def skip(rel: str, why: str) -> None:
         """The one skip rule: nothing done on either side, base and manifest
-        entry carried forward unchanged, the report names path + reason."""
+        entry carried forward unchanged, the report names path + reason.
+
+        One exception, on a resumed stick: a listed file a stopped pass had
+        already replaced or removed (verify accepted it through the plan
+        marker) gets the manifest entry of what is on the stick now, or
+        the commit would list a hash the stick no longer holds (TORN). The
+        base stays, so the next sync merges it as changed on the stick."""
         key = f"{ch.name}/{rel}"
         report.skipped.append(key)
         report.skip_reasons[key] = why
         if rel in base:
             new_base[rel] = base[rel]
+        mk = _mkey(ch, rel)
+        listed = manifest_files.get(mk)
+        if (not dry_run and rel not in stick_bad and isinstance(listed, dict)
+                and listed.get("sha256") != stick.get(rel)):
+            if stick.get(rel) is None:
+                manifest_files.pop(mk, None)
+            else:
+                manifest_files[mk] = {"sha256": stick[rel],
+                                      "version": listed.get("version", 0) + 1}
 
     for rel in sorted(set(host) | set(stick) | set(base) | set(unreadable)):
         if rel in unreadable:
             skip(rel, unreadable[rel])
             continue
         h, s = host.get(rel), stick.get(rel)
+        if scanned is not None:
+            scanned[_mkey(ch, rel)] = (h, s)
+        if plan_scan is not None and plan_scan.get(_mkey(ch, rel)) != (h, s):
+            skip(rel, "changed since the plan (the server wrote it)")
+            continue
+        unlisted = s is not None and _mkey(ch, rel) not in manifest_files
         b = base.get(rel, {}).get("sha256")
         ver = base.get(rel, {}).get("version", 0)
         hp, sp = ch.host_dir / rel, stick_root / rel
@@ -935,6 +1037,8 @@ def sync_channel(
         if entry:
             new_base[rel] = entry
             manifest_files[_mkey(ch, rel)] = entry
+            if unlisted:
+                report.adopted[ch.name] = report.adopted.get(ch.name, 0) + 1
         else:
             manifest_files.pop(_mkey(ch, rel), None)
     return new_base
@@ -1002,7 +1106,9 @@ def _resolve_conflict(
         if not dry_run:
             hp.parent.mkdir(parents=True, exist_ok=True)
             sp.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_text(hp, merged)
+            # Bytes, not text: text mode writes CRLF on Windows, so the host
+            # copy hashed unlike the stick's and the next sync copied it up.
+            atomic_write_bytes(hp, merged.encode())
             atomic_write_bytes(sp, stick_bytes)
             if sha256_file(sp) != sha:
                 raise StickError(f"Readback verify FAILED on merged {sp}")
@@ -1521,6 +1627,44 @@ def _folder_cap_check(writes: list[Path], cap: FolderCap) -> None:
                 f"or wait for the split-folder layout.")
 
 
+def _part_way_state(stick: Path, marker_files: dict, gen: int) -> str:
+    """What a stopped sync left, read from the STICK per plan-marker key
+    (#7302 findings 1 and 2): old (== from), landed (== to), or other."""
+    writes = {k: v for k, v in marker_files.items() if v["from"] != v["to"]}
+    landed = new = unread = 0
+    other: list[str] = []
+    for k, v in sorted(writes.items()):
+        try:
+            now = _stick_sha(stick / k)
+        except OSError:
+            unread += 1
+            continue
+        if now == v["to"]:
+            landed += 1
+            new += v["from"] is None
+        elif now != v["from"]:
+            other.append(k)
+    if other:
+        names = ", ".join(other[:5]) + (
+            f" and {len(other) - 5} more" if len(other) > 5 else "")
+        return (f"{len(other)} file(s) on the stick are neither their old nor "
+                f"their planned version ({names}), and the manifest was not "
+                f"updated (still generation {gen}): the stick is TORN, and the "
+                "next sync refuses until `mnemo-cortex stick repair`.")
+    if landed:
+        state = (f"{landed} of {len(writes)} planned stick write(s) had landed "
+                 f"({new} of them new file(s)); the manifest is still "
+                 f"generation {gen}, and the next sync resumes from here.")
+    else:
+        state = (f"None of the {len(writes)} planned stick write(s) had "
+                 "landed: the stick still matches its manifest (generation "
+                 f"{gen}); the next sync carries on.")
+    if unread:
+        state += (f" {unread} planned file(s) could not be read back to "
+                  "check: if one is torn, the next sync refuses it by name.")
+    return state
+
+
 def _fat_full_hint(path: Optional[str], cap: FolderCap, stick: Path) -> str:
     """After an OS write error on the STICK: say whether the folder is at the
     FAT cap (a fact from counting, not a guess from the error code). A host
@@ -1597,7 +1741,8 @@ def sync(
     # anything else is even read.
     if codec is None:
         codec = codec_for_stick(stick, data_dir)
-    manifest = verify_manifest(stick)
+    resume: dict = {}
+    manifest = verify_manifest(stick, resume)
 
     lock = stick / "state" / "lock"
     lock.parent.mkdir(parents=True, exist_ok=True)
@@ -1628,9 +1773,21 @@ def sync(
 
         # ── 2. PLAN PASS — mutates nothing, fires every guard ──
         plan = SyncReport()
+        out = plan if dry_run else report
+        if resume:
+            out.warnings.append(
+                f"the last sync stopped part-way: interrupted at generation "
+                f"{resume['generation']}, resuming ({resume['landed']} of the "
+                f"files the manifest lists had already reached their new "
+                f"version)")
+        # plan_files = the manifest as the finished sync will leave it
+        # (channel keys are disjoint, so one dict serves every channel)
+        plan_files = dict(manifest_files)
+        plan_scan: dict = {}
         for ch in channels:
-            sync_channel(ch, base_all.get(ch.name, {}), dict(manifest_files),
-                         plan, codec=codec, force=force, dry_run=True)
+            sync_channel(ch, base_all.get(ch.name, {}), plan_files,
+                         plan, codec=codec, force=force, dry_run=True,
+                         scanned=plan_scan)
         def _brain(rep: SyncReport, dry: bool = False) -> None:
             assert brain_repo is not None   # callers gate on `if brain_repo`
             if codec.encrypted:
@@ -1641,28 +1798,33 @@ def sync(
 
         facts_bytes = 0
 
-        def _facts(rep: SyncReport, files: dict, dry: bool = False) -> None:
+        def _facts(rep: SyncReport, files: dict, dry: bool = False,
+                   before_write=None) -> None:
             nonlocal facts_bytes
             from agentb.stick_facts import sync_fact_history, sync_facts
             stick_id = _load_json(stick / "passport.json", {}).get("stick_id", "")
             db = data_dir / "facts.sqlite"
             rep.facts_to_host, rep.facts_to_stick, _, facts_bytes = sync_facts(
-                db, stick, codec, stick_id, files, dry_run=dry)
+                db, stick, codec, stick_id, files, dry_run=dry,
+                before_write=before_write)
             # history rides after the rows it describes (4.21.2)
             rep.history_to_host, rep.history_to_stick, _, hist_bytes = \
-                sync_fact_history(db, stick, codec, files, dry_run=dry)
+                sync_fact_history(db, stick, codec, files, dry_run=dry,
+                                  before_write=before_write)
             facts_bytes += hist_bytes
 
         if facts:                        # plan the facts merge dry, like channels
-            _facts(plan, dict(manifest_files), dry=True)
+            _facts(plan, plan_files, dry=True)
 
         # ── 2b. per-folder entry cap: refuse before the first write ──
+        gen = manifest.get("generation", 0)
         cap = folder_cap or detect_folder_cap(stick)
         if cap.fs == "unknown":
-            (plan if dry_run else report).warnings.append(
+            out.warnings.append(
                 f"stick file system unknown ({cap.how}): the per-folder "
                 "entry check was skipped")
-        _folder_cap_check(_plan_stick_writes(channels, plan, stick, hid, facts), cap)
+        _folder_cap_check(_plan_stick_writes(channels, plan, stick, hid, facts)
+                          + [_marker_path(stick, gen + 1)], cap)
         if dry_run:
             if brain_repo:
                 _brain(plan, dry=True)
@@ -1685,27 +1847,61 @@ def sync(
                 f"only {free // 1024}KB free. No memory files were changed."
             )
 
-        gen = manifest.get("generation", 0)
-        # before the apply pass: sync_channel and the facts merge update
-        # manifest_files only after a write lands, so a listed entry gone or
-        # changed afterwards = a listed stick file replaced or removed
+        # The plan marker (#7303 A3): every manifest key the finished sync
+        # changes, with its stick hash now ("from") and its planned hash
+        # ("to", None = deleted). Stick hashes and stick paths only.
         listed = {k: v.get("sha256") for k, v in manifest_files.items()
                   if isinstance(v, dict)}
+
+        def _planned(k: str) -> Optional[str]:
+            v = plan_files.get(k)
+            return v.get("sha256") if isinstance(v, dict) else None
+
+        def _now(k: str) -> Optional[str]:
+            return plan_scan[k][1] if k in plan_scan else _stick_sha(stick / k)
+
+        marker_files = {k: {"from": _now(k), "to": _planned(k)}
+                        for k in sorted(set(listed) | set(plan_files))
+                        if _planned(k) != listed.get(k)}
+        marker_path = _marker_path(stick, gen + 1)
+        marker: Optional[dict] = None
         committed = False
+
+        def _facts_drift(rel: str, sha: str) -> None:
+            """A facts file about to land at a hash the plan did not see (a
+            fact saved since the plan): the marker learns it first."""
+            assert marker is not None
+            if (marker["files"].get(rel) or {}).get("to") != sha:
+                marker["files"][rel] = {"from": _stick_sha(stick / rel),
+                                        "to": sha}
+                _write_marker(marker_path, marker)
+
         try:
+            _write_marker(marker_path, {"generation": gen + 1,
+                                        "files": marker_files})
+            marker = {"generation": gen + 1, "files": marker_files}
+            for stale in (stick / "state").glob("apply-*.json"):
+                if stale != marker_path:
+                    try:
+                        stale.unlink(missing_ok=True)
+                    except OSError as e:    # stale = inert; never stop a sync for it
+                        report.warnings.append(
+                            f"could not remove the stale plan marker "
+                            f"{stale.name} ({_os_reason(e)}); harmless")
+
             # ── 5. APPLY PASS ──
             new_base_all = {}
             for ch in channels:
                 new_base_all[ch.name] = sync_channel(
                     ch, base_all.get(ch.name, {}), manifest_files, report,
-                    codec=codec, force=force,
+                    codec=codec, force=force, plan_scan=plan_scan,
                 )
             report.index_cleanup = _index_cleanup(report)
 
             # facts ride inside the manifest commit like any truth file; the
             # row-wise ladder merge needs no base inventory (see stick_facts.py)
             if facts:
-                _facts(report, manifest_files)
+                _facts(report, manifest_files, before_write=_facts_drift)
 
             # ── 6. commit: fsync data to media, then inventory, manifest LAST ──
             if hasattr(os, "sync"):
@@ -1715,6 +1911,12 @@ def sync(
             manifest["generation"] = gen + 1
             _write_json(stick / "manifest.json", manifest)
             committed = True
+            try:
+                marker_path.unlink(missing_ok=True)
+            except OSError as e:     # stale from now on: the next sync removes it
+                report.warnings.append(
+                    f"could not remove the plan marker {marker_path.name} "
+                    f"({_os_reason(e)}); harmless, the next sync removes it")
 
             passport = _load_json(stick / "passport.json", {})
             passport.setdefault("hosts", {})[hid] = {
@@ -1729,22 +1931,15 @@ def sync(
             # check that failed) reaches the human as what went wrong, with
             # the stick's real state, never a Traceback; "full" only when
             # counting the folder says so.
-            torn = sum(1 for k, sha in listed.items()
-                       if (manifest_files.get(k) or {}).get("sha256") != sha)
-            new_files = sum(1 for k in manifest_files if k not in listed)
             if committed:
                 state = (f"The manifest was written (generation {gen + 1}); "
                          "only the passport last-sync line was not.")
-            elif torn:
-                state = (f"{torn} file(s) the manifest lists had been replaced "
-                         f"or removed on the stick, and the manifest was not "
-                         f"updated (still generation {gen}): the stick is TORN, "
-                         "and the next sync refuses until "
-                         "`mnemo-cortex stick repair`.")
+            elif marker is None:
+                state = ("No memory file was written: the stick still "
+                         f"matches its manifest (generation {gen}); the next "
+                         "sync carries on.")
             else:
-                state = (f"{new_files} new file(s) had reached the stick, none "
-                         "the manifest lists: it still matches its manifest "
-                         f"(generation {gen}); the next sync carries on.")
+                state = _part_way_state(stick, marker["files"], gen)
             if isinstance(e, OSError):
                 what = (f"the OS refused {e.filename}" if e.filename
                         else "an OS-level error")

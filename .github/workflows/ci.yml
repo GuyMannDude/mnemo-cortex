@@ -73,6 +73,14 @@ jobs:
       - name: Run stick folder-cap tests
         if: success() || failure()
         run: pytest tests/test_stick_folder_cap.py -v --timeout=180 --timeout-method=thread
+      # A sync stopped right after any one stick write resumes and ends where
+      # an uncrashed sync ends; the plan marker's rules. Windows replaces and
+      # unlinks files its own way (the host that was stranded runs Windows).
+      - name: Run stick crash-resume tests
+        if: success() || failure()
+        run: >-
+          pytest tests/test_stick_crash_resume.py tests/test_stick_plan_marker.py
+          -v --timeout=180 --timeout-method=thread
       # A closed server holds no lock-file handle, so its tenant dir can move
       # (snag-mnemo-record-lock-handle-blocks-data-dir-move-windows). The one
       # deselected test fails on Windows for an older reason
