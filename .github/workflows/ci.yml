@@ -67,6 +67,12 @@ jobs:
       - name: Run read-never-creates-tenant tests
         if: success() || failure()
         run: pytest tests/test_read_never_creates_tenant.py -v --timeout=180 --timeout-method=thread
+      # The stick's per-folder entry cap: file-system detection through
+      # GetVolumeInformationW, and the toast's PowerShell quoting
+      # (snag-stick-fat32-dir-entry-limit).
+      - name: Run stick folder-cap tests
+        if: success() || failure()
+        run: pytest tests/test_stick_folder_cap.py -v --timeout=180 --timeout-method=thread
       # A closed server holds no lock-file handle, so its tenant dir can move
       # (snag-mnemo-record-lock-handle-blocks-data-dir-move-windows). The one
       # deselected test fails on Windows for an older reason
