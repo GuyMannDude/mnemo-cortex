@@ -1,5 +1,51 @@
 # Changelog
 
+## Unreleased — the stick keeps memory files in 256 sub-folders (schema 2), so a FAT32 folder no longer fills; the first sync moves an old stick (2026-11-29)
+
+**Problem.** A FAT32 folder holds at most 65,536 directory entries, and one
+memory file costs 3. So an agent's memory folder on a FAT32 stick filled at
+about 21,800 files. Since the folder-cap check, a sync then refused before
+writing, but the stick could not carry that agent any further.
+
+**Fix.**
+- **Schema 2.** Memory and trajectory files go in up to 256 sub-folders
+  named by two hex digits (the first two of the SHA-256 of the file name).
+  One layout on every file system. A FAT32 folder now fills at about 5.6
+  million files per agent, and the folder-cap check counts each
+  sub-folder. Host folders do not change.
+- **A one-time move.** The first real sync on an updated host moves an old
+  (schema 1) stick: it marks the manifest schema 2 first, then renames each
+  file into its sub-folder, then rewrites the manifest keys. Renames only:
+  nothing is copied, rewritten or deleted. A move stopped part-way ("LAYOUT
+  MOVE STOPPED PART-WAY ... No memory was lost") finishes on the next real
+  sync; until then `stick repair` and dry runs refuse and ask for a real
+  sync. A file found in both its old and its new folder stops the move by
+  name and nothing is deleted. Lab times for 25,000 files: about 34 s on
+  FAT32 mounted with `flush`, 5.5 s on exFAT. The warning's count is what
+  that run moved: a resumed move reports only its own part.
+- **Old hosts refuse until updated.** From the first step of the move, a
+  host on an older Mnemo refuses the stick and writes nothing: "Stick
+  schema is newer than this host's Cortex Stick tool". Update every host
+  before the stick visits it. (An old `stick status` prints SYNC REFUSED but
+  exits 0.)
+- **The rough edge is closed.** On a stick a stopped sync left, a file whose
+  host copy cannot be read and whose stick copy stops being readable before
+  the first write no longer ends in a raw operating-system error. The plan
+  remembers what it read for a skipped file, and a facts file that cannot be
+  read stops the sync by name: "cannot read ... Nothing was changed".
+
+**Docs.** `docs/cortex-stick.md`: the layout and why, the first-sync move,
+update every host first, which stick folders stay unsplit and why none can
+fill, and how to move a FAT32 stick to exFAT (copy off, format, copy back,
+`stick repair`; never `stick init`).
+
+**Tests.** `tests/test_stick_shards.py`: the layout, the move stopped at
+each step and resumed by the same host and by the other host (compared
+file-for-file with an unbroken run), an encrypted schema-1 stick, a stopped
+sync's plan marker carried through the move, a file found twice, and the
+rough-edge case. `tests/fat32_probe.py` (by hand, real vfat) now checks that
+one file more than a flat folder could hold syncs into the sub-folders.
+
 ## Unreleased — a stick sync that stops part-way resumes on the next sync instead of refusing until `stick repair` (2026-11-28)
 
 **Problem.** A sync that stopped in the middle (a write the OS refused, a
@@ -86,12 +132,11 @@ hash for a file that may hold the new one); on a whole stick it is still a
 skip. The crash-and-resume
 matrix now also runs on an encrypted stick, and the fact-history plan entry
 has its own test. Still open: the suite runs the matrix on the test
-machine's own file system; FAT32 was checked by hand on a real image. And
-one rough edge found in review: on a stick a stopped sync left, when a
-file's host copy cannot be read and its stick copy also stops being
-readable in the instant between planning and the first write, the sync ends
-with a raw operating-system error instead of a plain message. Nothing is
-written, and the next sync resumes as usual.
+machine's own file system; FAT32 was checked by hand on a real image.
+Closed later (schema-2 entry above): the rough edge found in review, where
+a file whose host copy could not be read and whose stick copy stopped being
+readable between planning and the first write ended the sync with a raw
+operating-system error.
 
 **Not changed.** `stick repair`, the schema, and the folder layout. A really
 yanked stick also keeps its `state/lock` file. A sync within the hour after

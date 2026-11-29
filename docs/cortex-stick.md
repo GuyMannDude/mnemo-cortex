@@ -82,7 +82,8 @@ polls for the stick itself, so no drive-letter trigger plumbing is needed.
 Both modes are first-class and stay supported: plain sticks are
 human-auditable and zero-dependency; encrypted sticks survive being lost.
 A plain stick can upgrade later with `stick encrypt`; sticks provisioned
-by v1.0 keep working unchanged.
+by v1.0 keep working (the first sync on an updated host moves their files
+into sub-folders once: see [Folder layout](#folder-layout-schema-2)).
 
 `stick status` shows what would travel in each direction without changing
 anything, plus when each machine last synced and whether the stick is
@@ -182,7 +183,8 @@ in the fact history with `changed_by='stick:<id>'`. Opt out with
   passport.json        which stick this is, which machines it has met,
                        encryption salt + fingerprint (never the key)
   manifest.json        per-file SHA-256 of the current generation
-  memories/<agent>/    memory JSONs + trajectory JSONLs, per agent
+  memories/<agent>/memory/<2 hex>/         memory JSONs, per agent
+  memories/<agent>/trajectories/<2 hex>/   trajectory JSONLs, per agent
   brain/brain.git      bare git repo (plaintext stick)
   brain/brain.bundle.enc   encrypted git bundle (encrypted stick)
   facts/facts.jsonl    merged Facts-store export
@@ -193,3 +195,94 @@ in the fact history with `changed_by='stick:<id>'`. Opt out with
 Everything is a plain file. On a plaintext stick your data is sitting right
 there, readable; on an encrypted stick the same files are there, dark
 without the passphrase.
+
+## Folder layout (schema 2)
+
+**Why.** A FAT32 folder holds at most 65,536 directory entries, however
+much free space the stick has. A memory file's name costs 3 of them, so
+one FAT32 folder fills at about 21,800 memories, and a sync that needs
+one more file stops. Since schema 2, the stick keeps each agent's memory
+and trajectory files in up to 256 sub-folders named by two hex digits
+(`memories/cc/memory/3f/<file>.json`). The sub-folder is the first two
+hex digits of the SHA-256 of the file name, so files spread evenly. A
+FAT32 stick now fills a folder only at about 5.6 million memories per
+agent, and the folder-cap check still counts every sub-folder before a
+sync writes anything. The layout is the same on every file system (FAT32,
+exFAT, NTFS, ext4, APFS): a stick can move between machines and formats
+without changing shape. On your machines nothing changes: the
+sub-folders exist only on the stick.
+
+**The first sync after the update moves the stick.** The first real sync
+(or watch pass) on an updated host finds a schema-1 stick and moves every
+memory and trajectory file into its sub-folder before it does anything
+else. The move only renames files on the stick: nothing is copied,
+rewritten or deleted. The sync then carries on as usual and says:
+
+    stick moved to the new folder layout (schema 2): N memory and
+    trajectory file(s) moved into sub-folders.
+
+The move is safe to interrupt. Pull the stick out half-way and every file
+is whole, in its old folder or its new one, and the sync says:
+"LAYOUT MOVE STOPPED PART-WAY ... No memory was lost". The next real sync
+finishes the move. `stick status` and `sync --dry-run`
+change nothing: they plan the old layout and say the move is coming.
+`stick repair` refuses a half-moved stick and asks for a real sync.
+
+`N` counts what *that* run moved. After an interrupted move, the run that
+finishes reports only the files it moved, not the total. Example: a move
+stopped after 5,000 of 25,000 files, then the resumed run says "20000 ...
+moved".
+
+How long it takes, measured in our lab on 25,000 files: about 34 seconds
+on FAT32 mounted with `flush` (the Linux desktop default for USB sticks),
+and 5.5 seconds on exFAT. These are lab numbers on one machine; yours will
+differ.
+
+**Update every host before the stick visits it.** Once a stick has moved
+(or started to move), a host on an older Mnemo refuses it, and writes
+nothing, with:
+
+    Stick schema is newer than this host's Cortex Stick tool — update
+    mnemo-cortex on this machine before syncing/repairing
+
+`sync`, `sync --force`, `repair` and `watch` refuse this way. One catch on
+the old version: `stick status` prints SYNC REFUSED but still exits 0, so
+a script that checks only the exit code reads it as fine. Update
+mnemo-cortex on every machine, then plug the stick in.
+
+**Folders that are not split, and why none of them can fill:**
+
+- `pad/` holds the folders you make. The tool never puts many files in one
+  pad folder. If you do, the folder-cap check counts pad files too, and
+  refuses before writing.
+- `state/conflicts/` gains one file per both-desks edit, about 5 entries
+  each on FAT32: roughly 13,000 conflicts before it fills. The folder-cap
+  check counts these backups and refuses first; read and clear old losers
+  long before then.
+- `memories/` holds one folder per agent.
+- `state/` holds one inventory per host, the lock, and at most a plan
+  marker or two.
+- `facts/` holds two files.
+- `brain/brain.git` is a git repo, and git already splits its objects
+  into 256 two-hex folders. An encrypted stick carries one bundle file.
+
+## Moving a FAT32 stick to exFAT
+
+exFAT has no 65,536-entry limit. A folder can be at most 256 MB, which is
+8,388,608 entries (Microsoft, "exFAT file system specification", sections
+7.6.7 and 9.5). A 21-character file name costs 4 of them, so one exFAT
+folder holds about 2.09 million of our files. To move a stick:
+
+1. Stop `stick watch` on the machine you use, so it does not sync a
+   half-copied stick.
+2. Copy the whole `cortex/` folder off the stick to your computer.
+   Include `passport.json` and `state/`.
+3. Format the stick as exFAT. This erases it.
+4. Copy the `cortex/` folder back onto the stick.
+5. Run `mnemo-cortex stick repair`.
+6. Run `mnemo-cortex stick sync`. Start `stick watch` again.
+
+**Never run `stick init` on the reformatted stick.** `init` makes a new
+stick with a new identity, so every host's record of the old one is
+orphaned, and on an encrypted stick a new salt means your copied files no
+longer open with your key. Copy the old stick back and repair it.
