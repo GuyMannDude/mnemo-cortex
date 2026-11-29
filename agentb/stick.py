@@ -1106,7 +1106,9 @@ def _resolve_conflict(
         if not dry_run:
             hp.parent.mkdir(parents=True, exist_ok=True)
             sp.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_text(hp, merged)
+            # Bytes, not text: text mode writes CRLF on Windows, so the host
+            # copy hashed unlike the stick's and the next sync copied it up.
+            atomic_write_bytes(hp, merged.encode())
             atomic_write_bytes(sp, stick_bytes)
             if sha256_file(sp) != sha:
                 raise StickError(f"Readback verify FAILED on merged {sp}")

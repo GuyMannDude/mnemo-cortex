@@ -181,6 +181,9 @@ def test_a_skip_while_resuming_lists_what_is_on_the_stick(tmp_path, monkeypatch,
         monkeypatch.setattr(stickmod, "_write_marker", server_writes)
     else:
         os.chmod(f0, 0)
+        if os.access(f0, os.R_OK):              # vfat: chmod is a no-op
+            os.chmod(f0, 0o644)
+            pytest.skip("chmod 000 is not a read denial on this filesystem")
     try:
         rep = sync(host, stick, **KW)
     finally:
@@ -591,14 +594,6 @@ def test_a_stale_marker_that_will_not_go_never_stops_a_sync(tmp_path, monkeypatc
 
 
 # ── #7315: a merged JSONL is the same bytes on every OS ──
-
-def test_probe_atomic_write_text_bytes_on_this_os(tmp_path):
-    """#7315 root-cause probe: what bytes does atomic_write_text put on disk?"""
-    p = tmp_path / "probe.jsonl"
-    stickmod.atomic_write_text(p, '{"id": "1"}\n{"id": "2"}\n')
-    print("PROBE", os.name, p.read_bytes())
-    assert p.read_bytes() == b'{"id": "1"}\n{"id": "2"}\n'
-
 
 def test_a_merged_jsonl_is_the_same_bytes_on_host_and_stick(tmp_path):
     """#7315: the union lands on the stick as bytes; the host copy must be

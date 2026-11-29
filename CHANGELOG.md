@@ -50,7 +50,23 @@ write(s) had landed (0 of them new file(s)); the manifest is still generation
 A resumed pass that skips a file the stopped pass had already written (the
 server wrote it since, or it cannot be read) lists what is on the stick for
 it, so the commit stays true. After a second stop while resuming, a file
-also passes at the hash that pass's plan read from the stick.
+also passes at the hash that pass's plan read from the stick. So until the
+next commit, a file on an interrupted stick may be at one of three hashes:
+the manifest's, the marker's planned one, or the one the marker's plan read
+from the stick. Any other hash refuses TORN.
+
+**Trust.** The marker adds no new way in. The manifest is a plain, unsigned
+file and the marker is a plain file beside it: whoever can write one can
+write the other. An encrypted stick's files still have to pass the decrypt
+check on import.
+
+**Also fixed: a merged JSONL was other bytes on a Windows host.** The union of
+a both-edit JSONL went to the stick as bytes, but to the host in text mode,
+which writes CRLF line ends on Windows. The host copy then hashed unlike the
+stick copy. The next sync took the host file as edited and copied the CRLF
+version up to the stick, and from there to other hosts. Nothing was lost (the
+lines are the same), but every merge cost an extra copy each way and left
+CRLF files on the stick. The host copy is now written as the same bytes.
 
 **Known gap.** The apply pass now skips a file whose hash moved since the
 plan, and the plan comes before the brain git sync. So a trajectory that a
@@ -72,7 +88,9 @@ passes on the old code (the key fact holds there), and resume fails there.
 marker, a third hash, a second stop while resuming, a marker that reads back
 wrong, drift between plan and apply, the facts drift, findings 1 and 2, the
 facts readback, the adopted line, and one test each for the 9 mutants the
-folder-cap review left alive. The new and changed tests fail on 12ee4bb. 28
+folder-cap review left alive, and a merged JSONL that must be the same bytes
+on host and stick (it fails on Windows before the fix; Linux never
+translated). The new and changed tests fail on 12ee4bb. 28
 mutants (those 9 + 19 on the new code) each turn a test red.
 
 ## Unreleased — default model off the retired gemini-2.5-flash; classify and expansion on a small model; a cut reply is a miss (2026-11-28)
