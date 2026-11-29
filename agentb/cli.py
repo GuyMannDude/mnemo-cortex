@@ -1615,6 +1615,9 @@ def _stick_report(report) -> None:
                       f"{report.history_to_stick} → stick")
     for line in report.index_cleanup:
         console.print(f"  [bold]index[/]: {line}")
+    for ch, n in sorted(report.adopted.items()):
+        console.print(f"  [bold]adopted[/]: {markup_escape(ch)}: {n} file(s) on "
+                      "the stick were not in the manifest: adopted")
     for w in report.warnings:
         console.print(f"  [yellow]⚠ {w}[/]")
     for c in report.conflicts:
@@ -1624,7 +1627,8 @@ def _stick_report(report) -> None:
                                          "(the server wrote it)")
         console.print(f"  [yellow]⏭ skipped[/] {k}: {why}; nothing done on either "
                       "side, the next sync carries it")
-    if not report.changed and not report.warnings and not report.skipped:
+    if (not report.changed and not report.warnings and not report.skipped
+            and not report.adopted):
         console.print("  [dim]nothing to carry — already in sync[/]")
 
 

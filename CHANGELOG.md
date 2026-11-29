@@ -1,5 +1,80 @@
 # Changelog
 
+## Unreleased — a stick sync that stops part-way resumes on the next sync instead of refusing until `stick repair` (2026-11-28)
+
+**Problem.** A sync that stopped in the middle (a write the OS refused, a
+yanked stick, a failed readback) left some files at their new version and the
+manifest at the old one. The next sync refused the stick as a TORN
+GENERATION until someone ran `mnemo-cortex stick repair`. That is what
+stranded a host's stick on 11-27. Nothing was lost: every file the apply
+pass replaces or removes on the stick is one the finished sync would have
+replaced or removed anyway (proven per kind below). Only the manifest's
+agreement was lost. The message after a stop was also wrong in two corners.
+It was computed from manifest entries, not from the stick. And a facts or
+fact-history readback failure escaped as a Python Traceback.
+
+**Fix.**
+- **Plan marker.** Before its first write, a sync writes
+  `state/apply-<generation + 1>.json`: every manifest key it will change,
+  with the stick hash now and the planned one (stick paths and hashes only).
+  It is written like every truth file (tmp, rename, readback), and the
+  folder-cap check counts it. While the manifest is still at that
+  generation, the manifest check accepts a listed file at either hash (a
+  planned delete may be missing). It says "interrupted at generation N,
+  resuming", and the sync carries on. Every commit removes the marker. A
+  marker for another generation is stale: ignored, then removed. A marker
+  that cannot be read, or is not exactly the shape a sync writes, counts as
+  no marker. A file at any third hash still refuses TORN, as before.
+- **Plan and apply agree.** The apply pass skips (PARTIAL, the next sync
+  carries it) any file whose host or stick hash moved since the plan. So it
+  writes only what the marker and the folder-cap check counted. The facts
+  file is one file: when a fact was saved since the plan, the marker learns
+  the new hash before the write.
+- **The stop message reads the stick.** Each planned file is old, landed,
+  or neither. "K of M planned stick write(s) had landed (J of them new
+  file(s)); ... the next sync resumes from here." If any file is neither,
+  the message names it as TORN, which is what the manifest check will say.
+- **Facts and fact-history readback failures** raise the stick's own error:
+  the SYNC STOPPED PART-WAY line, never a Traceback.
+- **Adopted files are said.** Stick files the manifest did not list are
+  still carried (a stopped pass's new files, or a stick copied by hand). The
+  report now says, per channel, "N file(s) on the stick were not in the
+  manifest: adopted".
+
+**What you see after a yanked or refused sync.** Before: "SYNC STOPPED
+PART-WAY ... the stick is TORN, and the next sync refuses until `mnemo-cortex
+stick repair`", and the next sync refused. Now: "... 2 of 5 planned stick
+write(s) had landed (0 of them new file(s)); the manifest is still generation
+41, and the next sync resumes from here". The next sync finishes.
+
+A resumed pass that skips a file the stopped pass had already written (the
+server wrote it since, or it cannot be read) lists what is on the stick for
+it, so the commit stays true. After a second stop while resuming, a file
+also passes at the hash that pass's plan read from the stick.
+
+**Known gap.** The apply pass now skips a file whose hash moved since the
+plan, and the plan comes before the brain git sync. So a trajectory that a
+live session appends during a slow brain push waits for the next sync
+(PARTIAL, nothing lost) more often than before.
+
+**Not changed.** `stick repair`, the schema, and the folder layout. A really
+yanked stick also keeps its `state/lock` file. A sync within the hour after
+the yank still says another sync holds the lock, as before.
+
+**Tests.** `tests/test_stick_crash_resume.py`: for each kind of stick write
+(host-to-stick copy, delete, both-edit with the host winning, both-edit with
+the stick winning (loser backup), JSONL union, edit-vs-delete restore, facts,
+fact history), the sync is stopped right after that write. Both recoveries
+(repair, and plain resume) then end byte-identical to an uncrashed run: both
+hosts and the stick. A control that loses one edit fails 7 of 8. Repair
+passes on the old code (the key fact holds there), and resume fails there.
+`tests/test_stick_plan_marker.py`: the marker's contents, a spoiled or stale
+marker, a third hash, a second stop while resuming, a marker that reads back
+wrong, drift between plan and apply, the facts drift, findings 1 and 2, the
+facts readback, the adopted line, and one test each for the 9 mutants the
+folder-cap review left alive. The new and changed tests fail on 12ee4bb. 28
+mutants (those 9 + 19 on the new code) each turn a test red.
+
 ## Unreleased — default model off the retired gemini-2.5-flash; classify and expansion on a small model; a cut reply is a miss (2026-11-28)
 
 **Upgrading? Read this first.** OpenRouter retires `google/gemini-2.5-flash`
@@ -151,19 +226,13 @@ watcher's line and the Windows toast quoting; the watcher releases lock
 handles in every tenant (kills the one-tenant-release mutant). All fail on
 9f9c8b0; 34 mutants each turn a file red.
 
-**Known gaps (found in review, not fixed yet).** The part-way state line is
-read from manifest entries, and two corners read wrong. (1) A JSONL
-union-merge whose readback check fails AFTER the merged file has replaced the
-stick's copy is reported as "still matches its manifest", though that file no
-longer does. The next sync's manifest check refuses the stick as torn, so
-nothing is lost, but the line is wrong. (2) The "N new file(s) had reached
-the stick" count also includes files that were already on the stick, agreed
-with the host and were not in the manifest. Tests: the pre-flight's write
-list is pinned for plain host-to-stick copies only; its conflict restore,
-loser backup, JSONL merge and facts entries were compared by hand with what a
-real sync writes (they match) and have no test yet, nor do the "manifest
-written, passport not" line and the escaped text on `stick init`, `unlock`,
-`encrypt`, `brain-clone` and `repair`.
+**Known gaps (found in review): closed by the entry above** (a stick that
+stops part-way resumes). The part-way state line is now read from the
+stick per planned file, so a merged file that reads back wrong is named
+TORN and files already on the stick are not counted as written; the
+pre-flight's write list, the "manifest written, passport not" line and the
+escaped text on `stick init`, `unlock`, `encrypt`, `brain-clone` and
+`repair` each have a test.
 
 ## Unreleased — the boot's lane-freshness line prints the commit's local date, not UTC (2026-11-28)
 
