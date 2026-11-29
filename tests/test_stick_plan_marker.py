@@ -588,3 +588,39 @@ def test_a_stale_marker_that_will_not_go_never_stops_a_sync(tmp_path, monkeypatc
     rep = sync(host, stick, **KW)
     assert _gen(stick) == 2
     assert any("stale plan marker apply-1.json" in w for w in rep.warnings)
+
+
+# ── #7315: a merged JSONL is the same bytes on every OS ──
+
+def test_probe_atomic_write_text_bytes_on_this_os(tmp_path):
+    """#7315 root-cause probe: what bytes does atomic_write_text put on disk?"""
+    p = tmp_path / "probe.jsonl"
+    stickmod.atomic_write_text(p, '{"id": "1"}\n{"id": "2"}\n')
+    print("PROBE", os.name, p.read_bytes())
+    assert p.read_bytes() == b'{"id": "1"}\n{"id": "2"}\n'
+
+
+def test_a_merged_jsonl_is_the_same_bytes_on_host_and_stick(tmp_path):
+    """#7315: the union lands on the stick as bytes; the host copy must be
+    the same bytes, or the next sync reads the host as edited and copies a
+    second version up (on Windows: CRLF, from text-mode newline translation)."""
+    a, b = tmp_path / "a", tmp_path / "b"
+    stick = _stick(tmp_path)
+    ta, tb = a / "agents/cc/trajectories", b / "agents/cc/trajectories"
+    ta.mkdir(parents=True)
+    (a / "agents/cc/memory").mkdir(parents=True)
+    (ta / "t.jsonl").write_bytes(b'{"id": "1"}\n')
+    kw = dict(pad=False, facts=False, folder_cap=NOCAP)
+    sync(a, stick, host_id="host-a", **kw)
+    sync(b, stick, host_id="host-b", **kw)
+    (ta / "t.jsonl").write_bytes(b'{"id": "1"}\n{"id": "a2"}\n')
+    sync(a, stick, host_id="host-a", **kw)
+    (tb / "t.jsonl").write_bytes(b'{"id": "1"}\n{"id": "b2"}\n')
+    sync(b, stick, host_id="host-b", **kw)          # both-edit: union merge
+    merged = (stick / TRAJ / "t.jsonl").read_bytes()
+    assert b'"a2"' in merged and b'"b2"' in merged  # a real union
+    assert b"\r" not in merged
+    assert (tb / "t.jsonl").read_bytes() == merged
+    sync(b, stick, host_id="host-b", **kw)          # nothing left to copy up
+    assert (stick / TRAJ / "t.jsonl").read_bytes() == merged
+    verify_manifest(stick)
