@@ -46,7 +46,21 @@ from agentb.fsutil import atomic_write_bytes, atomic_write_text, locked_record
 log = logging.getLogger("agentb.stick")
 
 STICK_DIRNAME = "cortex"          # <mount>/cortex/ — human-findable by eye
-STICK_SCHEMA_VERSION = 1
+STICK_SCHEMA_VERSION = 2
+# Schema 2 (#7349): on the STICK only, memory and trajectory files live one
+# folder down, memories/<tenant>/<sub>/<2 hex>/<file>, the folder named by
+# the first 2 hex of sha256(file name). A FAT32 folder holds about 21,843 of
+# our files (snag-stick-fat32-dir-entry-limit); 256 folders hold ~5.6 million
+# a tenant. Host folders stay flat. Manifest keys are stick paths; base
+# inventories are keyed by the host file name, so they never change.
+SHARDED_SUBS = ("memory", "trajectories")
+_SHARD_DIR = re.compile(r"[0-9a-f]{2}")
+# Set in manifest.json while a schema-1 stick is being moved to schema 2.
+# It lives IN the manifest, written with schema_version 2 before the first
+# move, because the manifest is what an older host reads before acting: from
+# that write on, an older host refuses the stick instead of reading the
+# moved files as deleted.
+LAYOUT_MIGRATION = "layout_migration"
 MASS_DELETE_FRACTION = 0.25       # refuse if a sync would delete more than this
 MASS_DELETE_MIN_FILES = 8         # ...but only guard channels at least this big
 FREE_SPACE_MARGIN = 4 * 1024 * 1024  # keep 4MB headroom on the stick
@@ -417,6 +431,30 @@ def _stick_sha(path: Path) -> Optional[str]:
     return sha256_file(path) if path.is_file() else None
 
 
+def shard_of(name: str) -> str:
+    """The schema-2 sub-folder for a stick file: the first 2 hex of the
+    sha256 of its name (names that are not hex still spread evenly)."""
+    return hashlib.sha256(name.encode("utf-8")).hexdigest()[:2]
+
+
+def _sharded_key(key: str) -> str:
+    """A schema-1 manifest key in its schema-2 form; any other key (pad,
+    facts, a key already sharded) unchanged, so it can run twice."""
+    parts = key.split("/")
+    if len(parts) == 4 and parts[0] == "memories" and parts[2] in SHARDED_SUBS:
+        return f"{parts[0]}/{parts[1]}/{parts[2]}/{shard_of(parts[3])}/{parts[3]}"
+    return key
+
+
+def _refuse_mid_migration(manifest: dict) -> None:
+    if manifest.get(LAYOUT_MIGRATION):
+        raise StickError(
+            "This stick's move to the new folder layout (schema 2) was "
+            "interrupted. Nothing is lost: every memory file is in its old "
+            "folder or its new one. Run `mnemo-cortex stick sync` (not a dry "
+            "run) to finish the move; nothing else can read the stick until then.")
+
+
 def verify_manifest(stick: Path, resume: Optional[dict] = None) -> dict:
     """Check every manifest hash against the stick's actual files.
 
@@ -441,6 +479,7 @@ def verify_manifest(stick: Path, resume: Optional[dict] = None) -> dict:
             "Stick schema is newer than this host's Cortex Stick tool — "
             "update mnemo-cortex on this machine before syncing."
         )
+    _refuse_mid_migration(manifest)
     gen = manifest.get("generation", 0)
     marker = _load_marker(_marker_path(stick, gen + 1))
     if marker is not None and marker["generation"] != gen + 1:
@@ -510,6 +549,8 @@ def repair_manifest(stick: Path,
             "Stick schema is newer than this host's Cortex Stick tool — "
             "update mnemo-cortex on this machine before repairing."
         )
+    _refuse_mid_migration(manifest)
+    sharded = manifest.get("schema_version", 0) >= 2
     old_files = manifest.get("files", {})
     files: dict[str, dict] = {}
 
@@ -528,9 +569,11 @@ def repair_manifest(stick: Path,
             for sub, pat in (("memory", MEMORY_GLOB),
                              ("trajectories", TRAJECTORY_GLOB)):
                 miss: dict[str, str] = {}
-                for rel, sha in _scan(tenant / sub, pat, unreadable=miss).items():
-                    add(f"memories/{tenant.name}/{sub}/{rel}", sha)
-                bad.update({f"memories/{tenant.name}/{sub}/{r}": w
+                sr = (lambda r: f"{shard_of(r)}/{r}") if sharded else (lambda r: r)
+                for rel, sha in _scan_stick(tenant / sub, pat, sharded,
+                                            unreadable=miss).items():
+                    add(f"memories/{tenant.name}/{sub}/{sr(rel)}", sha)
+                bad.update({f"memories/{tenant.name}/{sub}/{sr(r)}": w
                             for r, w in miss.items()})
     for prefix in ("pad", "facts"):
         miss = {}
@@ -550,6 +593,93 @@ def repair_manifest(stick: Path,
     _write_json(stick / "manifest.json", manifest)
     (stick / "state" / "lock").unlink(missing_ok=True)
     return manifest
+
+
+def layout_migration_pending(stick: Path) -> bool:
+    """True when this stick still has to move to the schema-2 layout (a
+    schema-1 stick, or a move that was interrupted)."""
+    manifest = _load_json(stick / "manifest.json", None)
+    if manifest is None:
+        return False
+    schema = manifest.get("schema_version", 0)
+    return (schema < 2 or bool(manifest.get(LAYOUT_MIGRATION))) \
+        and schema <= STICK_SCHEMA_VERSION
+
+
+def _loose_files(stick: Path) -> dict[Path, list[Path]]:
+    """Schema-1 files still loose in a sharded folder, by target folder."""
+    out: dict[Path, list[Path]] = {}
+    mems = stick / "memories"
+    if not mems.is_dir():
+        return out
+    for tenant in sorted(d for d in mems.iterdir() if d.is_dir()):
+        for sub, pat in (("memory", MEMORY_GLOB),
+                         ("trajectories", TRAJECTORY_GLOB)):
+            folder = tenant / sub
+            if not folder.is_dir():
+                continue
+            for p in sorted(folder.glob(pat)):
+                if _is_regular(p):
+                    out.setdefault(folder / shard_of(p.name), []).append(p)
+    return out
+
+
+def migrate_layout(stick: Path) -> int:
+    """Move a schema-1 stick to the schema-2 layout; returns files moved.
+
+    Renames only, on the same volume: no file is copied, rewritten or
+    deleted, so a yank at any point leaves every file whole, in its old
+    folder or its new one. Order:
+      1. manifest: schema_version 2 + LAYOUT_MIGRATION, keys unchanged
+         (from here an older host refuses the stick)
+      2. each loose file renamed into its sub-folder, folder by folder (a
+         full FAT folder frees its entries as its files leave)
+      3. a stopped sync's plan marker learns the new keys
+      4. passport schema_version 2
+      5. manifest: keys in their new form, LAYOUT_MIGRATION removed (done)
+    A rerun repeats what is left; every step is safe to run twice. Base
+    inventories are keyed by host file name and need no change.
+    Two copies of one file (old folder and new) stop the move by name:
+    a rename cut short on FAT can leave two entries over one set of
+    clusters, and deleting either would free the other's data."""
+    manifest = _load_json(stick / "manifest.json", None)
+    if manifest is None:
+        raise StickError(f"No manifest.json on stick {stick} — not provisioned?")
+    if not manifest.get(LAYOUT_MIGRATION):
+        manifest["schema_version"] = STICK_SCHEMA_VERSION
+        manifest[LAYOUT_MIGRATION] = {"from_schema": 1, "started": time.time()}
+        _write_json(stick / "manifest.json", manifest)
+    moved = 0
+    for folder, files in _loose_files(stick).items():
+        folder.mkdir(exist_ok=True)
+        for src in files:
+            dst = folder / src.name
+            if os.path.lexists(dst):
+                raise StickError(
+                    f"LAYOUT MOVE STOPPED: {src.name} is on the stick twice, "
+                    f"in {src.parent} and in {folder}. Nothing was deleted. A "
+                    f"move cut short can leave one file listed twice: check "
+                    f"the stick (Windows: chkdsk /f; Linux: fsck.vfat or "
+                    f"fsck.exfat), compare the two, delete the one in "
+                    f"{src.parent}, then run the sync again.")
+            os.replace(src, dst)
+            moved += 1
+    gen = manifest.get("generation", 0)
+    mp = _marker_path(stick, gen + 1)
+    marker = _load_marker(mp)
+    if marker is not None and marker["generation"] == gen + 1:
+        files = {_sharded_key(k): v for k, v in marker["files"].items()}
+        if files != marker["files"]:
+            _write_marker(mp, {"generation": gen + 1, "files": files})
+    passport = _load_json(stick / "passport.json", None)
+    if passport is not None and passport.get("schema_version") != STICK_SCHEMA_VERSION:
+        passport["schema_version"] = STICK_SCHEMA_VERSION
+        _write_json(stick / "passport.json", passport)
+    manifest["files"] = {_sharded_key(k): v
+                         for k, v in manifest.get("files", {}).items()}
+    del manifest[LAYOUT_MIGRATION]
+    _write_json(stick / "manifest.json", manifest)
+    return moved
 
 
 def encrypt_stick(stick: Path, passphrase: str,
@@ -659,6 +789,12 @@ class Channel:
     # trajectory appends): every host-side write takes the record lock and
     # re-hashes the host file first (snag-mnemo-cross-process-record-writers).
     locked: bool = False
+    # Schema 2: on the stick each file sits in the sub-folder shard_of(name).
+    sharded: bool = False
+
+    def stick_rel(self, rel: str) -> str:
+        """The stick path (under stick_dir) for a host-relative name."""
+        return f"{shard_of(rel)}/{rel}" if self.sharded else rel
 
 
 @dataclass
@@ -759,6 +895,30 @@ def _scan(root: Path, pattern: str, transform=None,
             unreadable[p.relative_to(root).as_posix()] = _os_reason(e)
             continue
         out[p.relative_to(root).as_posix()] = sha
+    return out
+
+
+def _scan_stick(root: Path, pattern: str, sharded: bool,
+                unreadable: Optional[dict[str, str]] = None) -> dict[str, str]:
+    """_scan of a channel's STICK folder, keyed by the host-relative name.
+    Sharded: the files in root/<2 hex>/ whose name belongs in that folder;
+    a file anywhere else (loose in root, in the wrong sub-folder) is not
+    the channel's and is left alone."""
+    if not sharded:
+        return _scan(root, pattern, unreadable=unreadable)
+    if not root.is_dir():
+        return {}
+    out: dict[str, str] = {}
+    for d in sorted(root.iterdir()):
+        if not (_SHARD_DIR.fullmatch(d.name) and _is_dir_quiet(d)):
+            continue
+        miss: dict[str, str] = {} if unreadable is not None else None
+        for rel, sha in _scan(d, pattern, unreadable=miss).items():
+            if shard_of(rel) == d.name:
+                out[rel] = sha
+        if miss:
+            unreadable.update({r: w for r, w in miss.items()
+                               if shard_of(r) == d.name})
     return out
 
 
@@ -911,7 +1071,7 @@ def sync_channel(
                  transform=codec.encode if codec.encrypted else None,
                  unreadable=host_bad)
     stick_root = ch.stick_dir
-    stick = _scan(stick_root, ch.glob, unreadable=stick_bad)
+    stick = _scan_stick(stick_root, ch.glob, ch.sharded, unreadable=stick_bad)
     # A file either side could not read is UNKNOWN this pass, not absent:
     # left out of the scan it would read as a delete (host_dels below, then
     # del_stick unlinks the stick's copy). It is skipped like a file the
@@ -928,11 +1088,14 @@ def sync_channel(
     # Not resuming, verify proved it holds the listed hash: the skip is true.
     listed_bad = sorted(r for r in stick_bad if _mkey(ch, r) in manifest_files)
     if resuming and listed_bad:
+        # the plan pass is dry: a refusal there has changed nothing
+        nxt = (" Nothing was changed: make the file readable (close whatever "
+               "holds it open), then run the sync again." if dry_run else "")
         raise StickError(
             "a file the manifest lists, which a stopped sync may have "
             "written, cannot be read on the stick: "
             + "; ".join(f"{_mkey(ch, r)} ({stick_bad[r]})"
-                        for r in listed_bad[:5]))
+                        for r in listed_bad[:5]) + "." + nxt)
 
     # Mass-delete guard: count deletions this sync WOULD apply on each side.
     host_dels = [r for r in base if r not in host and r in stick
@@ -970,6 +1133,10 @@ def sync_channel(
         if rel in base:
             new_base[rel] = base[rel]
         mk = _mkey(ch, rel)
+        if scanned is not None:
+            # the plan marker takes this pass's stick hash, never a fresh read
+            # that can raise (review Y1, #7338); the apply pass skips it too
+            scanned[mk] = (_SKIPPED, None if rel in stick_bad else stick.get(rel))
         listed = manifest_files.get(mk)
         if (rel not in stick_bad and isinstance(listed, dict)
                 and listed.get("sha256") != stick.get(rel)):
@@ -992,7 +1159,7 @@ def sync_channel(
         unlisted = s is not None and _mkey(ch, rel) not in manifest_files
         b = base.get(rel, {}).get("sha256")
         ver = base.get(rel, {}).get("version", 0)
-        hp, sp = ch.host_dir / rel, stick_root / rel
+        hp, sp = ch.host_dir / rel, stick_root / ch.stick_rel(rel)
         entry = None
 
         if h and s and h == s:
@@ -1082,9 +1249,14 @@ def _host_unchanged(hp: Path, expect: Optional[str], codec):
                else "changed since the scan (the server wrote it)")
 
 
+# plan_scan value for a key the plan pass skipped: never equal to a real
+# (host hash, stick hash) pair, so the apply pass skips that key as well.
+_SKIPPED = "skipped"
+
+
 def _mkey(ch: Channel, rel: str) -> str:
-    """Manifest key: channel's stick dir relative to the cortex root."""
-    return f"{ch.name}/{rel}"
+    """Manifest key: the file's stick path relative to the cortex root."""
+    return f"{ch.name}/{ch.stick_rel(rel)}"
 
 
 def _resolve_conflict(
@@ -1098,7 +1270,7 @@ def _resolve_conflict(
     stick generation, then mtime, then hash — and the loser is copied to
     state/conflicts/ before being overwritten."""
     codec = codec or PlainCodec()
-    hp, sp = ch.host_dir / rel, ch.stick_dir / rel
+    hp, sp = ch.host_dir / rel, ch.stick_dir / ch.stick_rel(rel)
     tag = f"{ch.name}/{rel}"
 
     if h and s is None:            # host edited, stick (other machine) deleted
@@ -1399,7 +1571,7 @@ def discover_tenants(data_dir: Path, explicit: Optional[list[str]]) -> list[str]
 
 
 def build_channels(data_dir: Path, stick: Path, tenants: list[str],
-                   pad: bool) -> list[Channel]:
+                   pad: bool, sharded: bool = True) -> list[Channel]:
     chans = []
     for t in tenants:
         chans.append(Channel(
@@ -1408,6 +1580,7 @@ def build_channels(data_dir: Path, stick: Path, tenants: list[str],
             stick_dir=stick / "memories" / t / "memory",
             glob=MEMORY_GLOB,
             locked=True,
+            sharded=sharded,
         ))
         chans.append(Channel(
             name=f"memories/{t}/trajectories",
@@ -1416,6 +1589,7 @@ def build_channels(data_dir: Path, stick: Path, tenants: list[str],
             glob=TRAJECTORY_GLOB,
             unit="jsonl",
             locked=True,
+            sharded=sharded,
         ))
     if pad:
         chans.append(Channel(
@@ -1577,15 +1751,15 @@ def _plan_stick_writes(channels: list[Channel], plan: SyncReport, stick: Path,
     for entry in plan.to_stick + plan.merged_jsonl:
         ch, rel = channel_of(entry)
         if ch:
-            out.append(ch.stick_dir / rel)
+            out.append(ch.stick_dir / ch.stick_rel(rel))
     for line in plan.conflicts:
         ch, rel = channel_of(line.split(":", 1)[0])
         if ch is None:
             continue
         if "edit-vs-delete" in line:
-            out.append(ch.stick_dir / rel)
+            out.append(ch.stick_dir / ch.stick_rel(rel))
         elif "both edited" in line:   # winner may overwrite; the loser is a NEW name
-            out.append(ch.stick_dir / rel)
+            out.append(ch.stick_dir / ch.stick_rel(rel))
             out.append(_conflicts_dir(ch) / (f"{int(time.time())}-{'0' * 8}-"
                                              f"{rel.replace('/', '__')}"))
     if facts:
@@ -1757,21 +1931,57 @@ def sync(
     # anything else is even read.
     if codec is None:
         codec = codec_for_stick(stick, data_dir)
-    resume: dict = {}
-    manifest = verify_manifest(stick, resume)
-
     lock = stick / "state" / "lock"
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    if lock.exists() and time.time() - lock.stat().st_mtime < 3600:
-        raise StickError(f"Another sync holds the stick lock ({lock}). "
-                         "If that sync is dead, delete the lock file.")
-    if not dry_run:
+    locked = False
+
+    def _take_lock() -> None:
+        nonlocal locked
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        if lock.exists() and time.time() - lock.stat().st_mtime < 3600:
+            raise StickError(f"Another sync holds the stick lock ({lock}). "
+                             "If that sync is dead, delete the lock file.")
+        if not dry_run:
+            try:
+                lock.write_text(f"{hid} {int(time.time())}\n", encoding="utf-8")
+            except OSError as e:  # read-only / write-protected: say what the OS said
+                raise StickError(
+                    f"Cannot write to the stick: the OS refused {lock} "
+                    f"({_os_reason(e)}: {e.strerror or e}). Nothing was changed.") from e
+            locked = True
+
+    # Schema 1 → 2 (#7349): a real sync moves the files first, under the
+    # lock, then verifies the moved stick (a move changes no file's bytes,
+    # so verify judges it exactly as it would have judged the old layout).
+    migrate = layout_migration_pending(stick)
+    if migrate and not dry_run:
+        _take_lock()
         try:
-            lock.write_text(f"{hid} {int(time.time())}\n", encoding="utf-8")
-        except OSError as e:     # read-only / write-protected: say what the OS said
-            raise StickError(
-                f"Cannot write to the stick: the OS refused {lock} "
-                f"({_os_reason(e)}: {e.strerror or e}). Nothing was changed.") from e
+            moved = migrate_layout(stick)
+        except OSError as e:
+            lock.unlink(missing_ok=True)
+            raise StickApplyError(
+                f"LAYOUT MOVE STOPPED PART-WAY: the OS refused "
+                f"{e.filename or 'a stick file'} ({_os_reason(e)}: "
+                f"{e.strerror or e}). No memory was lost: every file is in its "
+                f"old folder or its new one, and the next sync finishes the "
+                f"move.") from e
+        except BaseException:
+            lock.unlink(missing_ok=True)
+            raise
+        report.warnings.append(
+            f"stick moved to the new folder layout (schema 2): {moved} memory "
+            f"and trajectory file(s) moved into sub-folders. Hosts on an older "
+            f"Mnemo now refuse this stick until they are updated.")
+    resume: dict = {}
+    try:
+        manifest = verify_manifest(stick, resume)
+        if not locked:
+            _take_lock()
+    except BaseException:
+        if locked:
+            lock.unlink(missing_ok=True)
+        raise
+    sharded = manifest.get("schema_version", 0) >= 2
 
     try:
         tenant_list = discover_tenants(data_dir, tenants)
@@ -1782,7 +1992,7 @@ def sync(
         ) if (stick / "memories").is_dir() else []
         tenant_list = sorted(set(tenant_list) | set(stick_tenants))
 
-        channels = build_channels(data_dir, stick, tenant_list, pad)
+        channels = build_channels(data_dir, stick, tenant_list, pad, sharded)
         inv_path = stick / "state" / f"inventory-{hid}.json"
         base_all: dict = _load_json(inv_path, {})
         manifest_files = manifest.get("files", {})
@@ -1790,6 +2000,14 @@ def sync(
         # ── 2. PLAN PASS — mutates nothing, fires every guard ──
         plan = SyncReport()
         out = plan if dry_run else report
+        if not sharded:     # a dry run on a schema-1 stick: plan it as it is
+            n = sum(len(v) for v in _loose_files(stick).values())
+            out.warnings.append(
+                f"this stick uses the old folder layout (schema 1): the next "
+                f"real sync first moves its {n} memory and trajectory file(s) "
+                f"into sub-folders (schema 2), then syncs. After that, hosts on "
+                f"an older Mnemo refuse the stick until they are updated. The "
+                f"per-folder entry check runs after the move.")
         if resume:
             out.warnings.append(
                 f"the last sync stopped part-way: interrupted at generation "
@@ -1839,8 +2057,9 @@ def sync(
             out.warnings.append(
                 f"stick file system unknown ({cap.how}): the per-folder "
                 "entry check was skipped")
-        _folder_cap_check(_plan_stick_writes(channels, plan, stick, hid, facts)
-                          + [_marker_path(stick, gen + 1)], cap)
+        if sharded:   # schema 1 is a dry run here; its real sync moves first
+            _folder_cap_check(_plan_stick_writes(channels, plan, stick, hid, facts)
+                              + [_marker_path(stick, gen + 1)], cap)
         if dry_run:
             if brain_repo:
                 _brain(plan, dry=True)
@@ -1874,7 +2093,15 @@ def sync(
             return v.get("sha256") if isinstance(v, dict) else None
 
         def _now(k: str) -> Optional[str]:
-            return plan_scan[k][1] if k in plan_scan else _stick_sha(stick / k)
+            if k in plan_scan:
+                return plan_scan[k][1]
+            try:                       # a facts file: one read, by name
+                return _stick_sha(stick / k)
+            except OSError as e:
+                raise StickError(
+                    f"cannot read {k} on the stick ({_os_reason(e)}). Nothing "
+                    f"was changed: make the file readable, then run the sync "
+                    f"again.") from e
 
         marker_files = {k: {"from": _now(k), "to": _planned(k)}
                         for k in sorted(set(listed) | set(plan_files))
@@ -1966,6 +2193,6 @@ def sync(
                 why = f"{e} {state}"
             raise StickApplyError(f"SYNC STOPPED PART-WAY: {why}") from e
     finally:
-        if not dry_run:
+        if locked:
             lock.unlink(missing_ok=True)
     return report

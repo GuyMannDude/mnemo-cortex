@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import os
 import subprocess
 import sys
@@ -19,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from agentb.stick import _sharded_key as _sk
 from agentb.fsutil import (
     LOCK_DIRNAME, RecordLockTimeout, _LOCK_FDS, _stripe, file_lock, lock_file_path,
     locked_record, update_record,
@@ -489,7 +491,8 @@ def test_trajectory_save_off_loop_keeps_the_loop_running(tmp_path):
 # trap a naive "skip it" falls into: a host file missing from the scan reads as
 # HOST DELETED, and the merge unlinks the stick's copy. Unreadable = unknown.
 
-M1 = "memories/cc/memory/m1.json"
+M1 = "memories/cc/memory/m1.json"          # report key (host name)
+K1 = _sk(M1)                               # its stick path / manifest key
 
 
 def _unreadable(monkeypatch, *paths, exc=PermissionError):
@@ -518,14 +521,14 @@ def test_unreadable_host_file_is_skipped_and_never_deleted_off_the_stick(tmp_pat
     from agentb.stick import verify_manifest
     a, b, stick = _two_hosts(tmp_path)
     base_before = _inv(stick)["memories/cc/memory"]["m1.json"]
-    entry_before = _manifest_files(stick)[M1]
+    entry_before = _manifest_files(stick)[K1]
     _unreadable(monkeypatch, _mem(b, "m1"))
     r = sync(b, stick, host_id="host-b", pad=False)
     assert r.skipped == [M1] and r.deleted_on_stick == [] and r.to_host == [], r
     assert r.skip_reasons[M1].startswith("unreadable on the host (PermissionError errno 13"), r
-    assert (stick / M1).is_file()                                   # the stick copy survives
+    assert (stick / K1).is_file()                                   # the stick copy survives
     assert _inv(stick)["memories/cc/memory"]["m1.json"] == base_before   # base carried forward
-    assert _manifest_files(stick)[M1] == entry_before               # manifest entry too
+    assert _manifest_files(stick)[K1] == entry_before               # manifest entry too
     verify_manifest(stick)                                          # generation not torn
     monkeypatch.undo()
     r2 = sync(b, stick, host_id="host-b", pad=False)                # readable again: in sync
@@ -543,7 +546,7 @@ def test_unreadable_host_file_does_not_stop_the_rest_of_the_sync(tmp_path, monke
     assert r.skipped == [M1], r
     assert r.to_stick == ["memories/cc/memory/m2.json"], r
     assert r.to_host == ["memories/cc/memory/m3.json"], r
-    assert _mem(b, "m3").is_file() and (stick / "memories/cc/memory/m2.json").is_file()
+    assert _mem(b, "m3").is_file() and (stick / _sk("memories/cc/memory/m2.json")).is_file()
     verify_manifest(stick)
 
 
@@ -552,7 +555,7 @@ def test_delete_control_a_real_host_delete_still_deletes_on_the_stick(tmp_path):
     _mem(b, "m1").unlink()
     r = sync(b, stick, host_id="host-b", pad=False)
     assert r.deleted_on_stick == [M1] and r.skipped == [], r
-    assert not (stick / M1).exists()
+    assert not (stick / K1).exists()
 
 
 def test_file_gone_between_listing_and_read_is_carried_then_deleted_next_pass(tmp_path, monkeypatch):
@@ -560,7 +563,7 @@ def test_file_gone_between_listing_and_read_is_carried_then_deleted_next_pass(tm
     _unreadable(monkeypatch, _mem(b, "m1"), exc=FileNotFoundError)
     r = sync(b, stick, host_id="host-b", pad=False)
     assert r.skipped == [M1] and "FileNotFoundError errno 2" in r.skip_reasons[M1], r
-    assert (stick / M1).is_file()                                   # not deleted this pass
+    assert (stick / K1).is_file()                                   # not deleted this pass
     monkeypatch.undo()
     _mem(b, "m1").unlink()                                          # it really is gone
     r2 = sync(b, stick, host_id="host-b", pad=False)
@@ -579,12 +582,13 @@ def test_many_unreadable_host_files_neither_trip_the_guard_nor_delete(tmp_path, 
     r = sync(b, stick, host_id="host-b", pad=False)                 # no MASS-DELETE refusal
     assert sorted(r.skipped) == sorted(f"memories/cc/memory/{i}.json" for i in ids), r
     assert r.deleted_on_stick == []
-    assert all((stick / "memories/cc/memory" / f"{i}.json").is_file() for i in ids)
+    assert all((stick / _sk(f"memories/cc/memory/{i}.json")).is_file() for i in ids)
 
 
 def test_unreadable_stick_file_outside_the_manifest_is_skipped_not_pulled(tmp_path, monkeypatch):
     a, b, stick = _two_hosts(tmp_path)
-    stray = stick / "memories/cc/memory/m9.json"                    # on the stick, not in the manifest
+    stray = stick / _sk("memories/cc/memory/m9.json")                    # on the stick, not in the manifest
+    stray.parent.mkdir(parents=True, exist_ok=True)
     stray.write_text(json.dumps({"id": "m9"}))
     _unreadable(monkeypatch, stray)
     r = sync(b, stick, host_id="host-b", pad=False)
@@ -596,22 +600,22 @@ def test_unreadable_stick_file_outside_the_manifest_is_skipped_not_pulled(tmp_pa
 def test_unreadable_manifest_file_on_the_stick_refuses_by_name(tmp_path, monkeypatch):
     from agentb.stick import StickError
     a, b, stick = _two_hosts(tmp_path)
-    _unreadable(monkeypatch, stick / M1)
-    with pytest.raises(StickError, match=r"unreadable: memories/cc/memory/m1\.json "
+    _unreadable(monkeypatch, stick / K1)
+    with pytest.raises(StickError, match=re.escape(f"unreadable: {K1} ") +
                                          r"\(PermissionError errno 13"):
         sync(b, stick, host_id="host-b", pad=False)
-    assert _mem(b, "m1").is_file() and (stick / M1).is_file()      # a refusal changes nothing
+    assert _mem(b, "m1").is_file() and (stick / K1).is_file()      # a refusal changes nothing
 
 
 def test_repair_keeps_the_old_entry_of_a_file_it_cannot_read(tmp_path, monkeypatch):
     from agentb.stick import repair_manifest
     a, b, stick = _two_hosts(tmp_path)
-    entry_before = _manifest_files(stick)[M1]
-    _unreadable(monkeypatch, stick / M1)
+    entry_before = _manifest_files(stick)[K1]
+    _unreadable(monkeypatch, stick / K1)
     bad: dict = {}
     manifest = repair_manifest(stick, unreadable=bad)
-    assert manifest["files"][M1] == entry_before                    # never dropped
-    assert list(bad) == [M1] and bad[M1].startswith("PermissionError errno 13")
+    assert manifest["files"][K1] == entry_before                    # never dropped
+    assert list(bad) == [K1] and bad[K1].startswith("PermissionError errno 13")
 
 
 def test_lock_skip_names_its_reason_and_keeps_the_base(tmp_path):
@@ -662,16 +666,16 @@ def test_host_file_unreadable_at_the_guarded_reread_is_skipped_and_carried(tmp_p
     _mem(a, "m1").write_text(json.dumps({"id": "m1", "summary": "v2 from A"}))
     sync(a, stick, host_id="host-a", pad=False)                     # the stick now holds v2
     base_before = _inv(stick)["memories/cc/memory"]["m1.json"]
-    entry_before = _manifest_files(stick)[M1]
+    entry_before = _manifest_files(stick)[K1]
     state = _unreadable_after_scan(monkeypatch, _mem(b, "m1").parent, _mem(b, "m1"))
     r = sync(b, stick, host_id="host-b", pad=False)
     assert state["armed"]                                           # the scan read it fine
     assert r.skipped == [M1] and r.to_host == [] and r.deleted_on_stick == [], r
     assert r.skip_reasons[M1].startswith("unreadable on the host (PermissionError errno 13"), r
     assert json.loads(_mem(b, "m1").read_text())["summary"] == "v1"           # host untouched
-    assert json.loads((stick / M1).read_text())["summary"] == "v2 from A"     # stick intact
+    assert json.loads((stick / K1).read_text())["summary"] == "v2 from A"     # stick intact
     assert _inv(stick)["memories/cc/memory"]["m1.json"] == base_before        # base carried
-    assert _manifest_files(stick)[M1] == entry_before                         # entry carried
+    assert _manifest_files(stick)[K1] == entry_before                         # entry carried
     verify_manifest(stick)
 
 
@@ -702,12 +706,12 @@ def _stat_denied(monkeypatch, *paths, when=lambda: True):
 def test_host_file_whose_stat_fails_is_unknown_never_absent(tmp_path, monkeypatch):
     from agentb.stick import verify_manifest
     a, b, stick = _two_hosts(tmp_path)
-    entry_before = _manifest_files(stick)[M1]
+    entry_before = _manifest_files(stick)[K1]
     _stat_denied(monkeypatch, _mem(b, "m1"))
     r = sync(b, stick, host_id="host-b", pad=False)
     assert r.deleted_on_stick == [] and r.skipped == [M1], r
     assert r.skip_reasons[M1].startswith("unreadable on the host (PermissionError errno 13"), r
-    assert (stick / M1).is_file() and _manifest_files(stick)[M1] == entry_before
+    assert (stick / K1).is_file() and _manifest_files(stick)[K1] == entry_before
     verify_manifest(stick)
 
 
@@ -723,7 +727,7 @@ def test_host_dir_that_lists_but_denies_stat_deletes_nothing_off_the_stick(tmp_p
         d.chmod(0o755)
     assert r.deleted_on_stick == [] and r.skipped == [M1], r
     assert r.skip_reasons[M1].startswith("unreadable on the host (PermissionError errno 13"), r
-    assert (stick / M1).is_file()
+    assert (stick / K1).is_file()
 
 
 def test_dangling_symlink_on_the_host_is_absent_not_a_permanent_partial(tmp_path):
@@ -787,7 +791,7 @@ def test_reread_stat_error_on_a_changed_file_is_unreadable_not_changed(tmp_path,
     _mem(a, "m1").write_text(json.dumps({"id": "m1", "summary": "v2 from A"}))
     sync(a, stick, host_id="host-a", pad=False)                     # B pulls v2: guarded
     base_before = _inv(stick)["memories/cc/memory"]["m1.json"]
-    entry_before = _manifest_files(stick)[M1]
+    entry_before = _manifest_files(stick)[K1]
     state = _unreadable_after_scan(monkeypatch, _mem(b, "m1").parent)   # arms only
     _stat_denied(monkeypatch, _mem(b, "m1"), when=lambda: state["armed"])
     r = sync(b, stick, host_id="host-b", pad=False)
@@ -796,9 +800,9 @@ def test_reread_stat_error_on_a_changed_file_is_unreadable_not_changed(tmp_path,
     assert r.skip_reasons[M1].startswith("unreadable on the host (PermissionError errno 13"), r
     monkeypatch.undo()
     assert json.loads(_mem(b, "m1").read_text())["summary"] == "v1"           # host untouched
-    assert json.loads((stick / M1).read_text())["summary"] == "v2 from A"     # stick intact
+    assert json.loads((stick / K1).read_text())["summary"] == "v2 from A"     # stick intact
     assert _inv(stick)["memories/cc/memory"]["m1.json"] == base_before        # base carried
-    assert _manifest_files(stick)[M1] == entry_before                         # entry carried
+    assert _manifest_files(stick)[K1] == entry_before                         # entry carried
     verify_manifest(stick)
 
 
@@ -810,9 +814,10 @@ def test_reread_stat_error_on_an_absent_file_never_overwrites_it(tmp_path, monke
     from agentb.stick import verify_manifest
     a, b, stick = _two_hosts(tmp_path)
     m8 = "memories/cc/memory/m8.json"
+    k8 = _sk(m8)
     _mem(a, "m8").write_text(json.dumps({"id": "m8", "summary": "from A"}))
     sync(a, stick, host_id="host-a", pad=False)
-    entry_before = _manifest_files(stick)[m8]
+    entry_before = _manifest_files(stick)[k8]
     host_dir = _mem(b, "m8").parent
     state = _unreadable_after_scan(monkeypatch, host_dir)          # arms only
     armed_scan = st._scan
@@ -832,9 +837,9 @@ def test_reread_stat_error_on_an_absent_file_never_overwrites_it(tmp_path, monke
     assert r.skip_reasons[m8].startswith("unreadable on the host (PermissionError errno 13"), r
     monkeypatch.undo()
     assert json.loads(_mem(b, "m8").read_text())["summary"] == "server's"     # not overwritten
-    assert json.loads((stick / m8).read_text())["summary"] == "from A"        # stick intact
+    assert json.loads((stick / k8).read_text())["summary"] == "from A"        # stick intact
     assert "m8.json" not in _inv(stick)["memories/cc/memory"]                 # no base: none carried
-    assert _manifest_files(stick)[m8] == entry_before                         # entry carried
+    assert _manifest_files(stick)[k8] == entry_before                         # entry carried
     verify_manifest(stick)
 
 
@@ -879,7 +884,7 @@ def test_a_really_locked_host_file_is_skipped_and_the_stick_copy_survives(tmp_pa
     assert r.skipped == [M1] and r.deleted_on_stick == [], r
     assert r.skip_reasons[M1].startswith("unreadable on the host (PermissionError"), r
     assert r.to_stick == ["memories/cc/memory/m2.json"], r         # the rest still synced
-    assert (stick / M1).is_file()
+    assert (stick / K1).is_file()
     r2 = sync(b, stick, host_id="host-b", pad=False)                # lock gone: in sync
     assert r2.skipped == [] and r2.deleted_on_stick == [], r2
 
@@ -1035,7 +1040,7 @@ def test_stick_watch_lets_go_of_its_lock_handles_after_each_pass(tmp_path, monke
     assert p1["handles"] == NO_HANDLES, p1         # ...and lets go of it
     assert p2["handles"] == NO_HANDLES, p2
     assert json.loads(_mem(b, "m1").read_text())["summary"] == "v2 from A"
-    assert (stick / "memories/cc/memory/m2.json").is_file()
+    assert (stick / _sk("memories/cc/memory/m2.json")).is_file()
     root = os.path.join(os.path.normcase(os.path.realpath(b)), "")
     assert not any(r.startswith(root) for r in fsutil._CLOSED_FOLDERS)  # not for_good
 

@@ -17,11 +17,18 @@ import pytest
 
 from agentb import stick as stickmod
 from agentb.stick import (FAT_MAX_DIR_ENTRIES, FolderCap, StickApplyError, StickError,
-                          detect_folder_cap, fat_entries_for_name, init_stick, sync)
+                          detect_folder_cap, fat_entries_for_name, init_stick, shard_of,
+                          sync)
 
 CAP30 = FolderCap("vfat", 30, "test")
 NOCAP = FolderCap("ext4", None, "test")
 MEM = "memories/cc/memory"
+# Schema 2 spreads files over 256 sub-folders; these tests fill ONE folder
+# with a tiny cap, so every test name sits in the sub-folder of the first
+# (21-character names, 3 FAT entries each, as before).
+_ALL = (f"{j:016x}.json" for j in range(1 << 20))
+SHARD = shard_of(f"{0:016x}.json")
+NAMES = [n for n, _ in zip((n for n in _ALL if shard_of(n) == SHARD), range(64))]
 
 
 def _host(tmp_path: Path, n: int, tenant: str = "cc", name: str = "host") -> Path:
@@ -29,7 +36,7 @@ def _host(tmp_path: Path, n: int, tenant: str = "cc", name: str = "host") -> Pat
     mem = host / "agents" / tenant / "memory"
     mem.mkdir(parents=True, exist_ok=True)
     for i in range(n):
-        (mem / f"{i:016x}.json").write_text(json.dumps({"id": f"{i:016x}"}))
+        (mem / NAMES[i]).write_text(json.dumps({"id": NAMES[i][:-5]}))
     return host
 
 
@@ -91,7 +98,7 @@ def test_fits_exactly_then_one_more_is_refused_with_nothing_written(tmp_path):
     with pytest.raises(StickError, match="FOLDER FULL") as ei:
         sync(host, stick, folder_cap=CAP30, **KW)
     msg = str(ei.value)
-    assert f"{stick / MEM}" in msg and "vfat" in msg and "30" in msg
+    assert f"folder={stick / MEM / SHARD})" in msg and "vfat" in msg and "30" in msg
     assert "26 now" in msg and "1 new file" in msg  # 2 + 8*3 on disk, +1 planned
     assert "exFAT" in msg and "split-folder" in msg
     assert not isinstance(ei.value, StickApplyError)
@@ -105,7 +112,7 @@ def test_exactly_at_the_cap_fits(tmp_path):
     landing on exactly 30 of 30 syncs. An upper-case 8.3 stray (1 entry)
     makes it 2 + 1 + 8 x 3 + 3 = 30."""
     stick = _stick(tmp_path)
-    folder = stick / MEM
+    folder = stick / MEM / SHARD
     folder.mkdir(parents=True)
     (folder / "X").write_text("")
     rep = sync(_host(tmp_path, 8), stick, folder_cap=CAP30, **KW)
@@ -129,7 +136,7 @@ def test_only_the_full_folder_is_named(tmp_path):
     _host(tmp_path, 9, tenant="big")
     with pytest.raises(StickError, match="FOLDER FULL") as ei:
         sync(host, stick, folder_cap=CAP30, **KW)
-    assert f"folder={stick / 'memories' / 'big' / 'memory'})" in str(ei.value)
+    assert f"folder={stick / 'memories' / 'big' / 'memory' / SHARD})" in str(ei.value)
 
 
 def test_a_new_tenant_folder_counts_in_its_parent(tmp_path):
@@ -240,7 +247,7 @@ def test_mid_apply_os_error_is_a_stick_error_saying_what_the_os_said(tmp_path, m
     assert any("interrupted at generation 1, resuming" in w for w in rep.warnings)
     assert _gen(stick) == 2
     assert all(json.loads(p.read_text())["v"] == 2
-               for p in (stick / MEM).iterdir())
+               for p in (stick / MEM).rglob("*.json"))
 
 
 def test_mid_apply_new_files_only_is_not_torn(tmp_path, monkeypatch):

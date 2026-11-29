@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from agentb.stick import _sharded_key as _sk
 from agentb.stick import (
     StickError,
     find_stick,
@@ -138,7 +139,7 @@ def test_both_edit_conflict_loser_preserved(world):
     winner = read_mem(a, "cc", "m1")["summary"]
     assert winner in ("A's edit", "B's edit")
     stick_copy = json.loads(
-        (stick / "memories/cc/memory/m1.json").read_text())["summary"]
+        (stick / _sk("memories/cc/memory/m1.json")).read_text())["summary"]
     assert stick_copy == winner
     # ...and the loser is preserved under state/conflicts/, not destroyed.
     saved = list((stick / "state" / "conflicts").rglob("*"))
@@ -196,7 +197,7 @@ def test_torn_generation_refuses(world):
     write_mem(a, "cc", "m1", "v1")
     courier(a, stick, "host-a")
     # Corrupt a synced file behind the manifest's back (yank mid-write).
-    (stick / "memories/cc/memory/m1.json").write_text("garbage")
+    (stick / _sk("memories/cc/memory/m1.json")).write_text("garbage")
     with pytest.raises(StickError, match="TORN GENERATION"):
         courier(b, stick, "host-b")
 
@@ -212,7 +213,7 @@ def test_mass_delete_guard(world):
     with pytest.raises(StickError, match="MASS-DELETE GUARD"):
         courier(a, stick, "host-a")
     # stick untouched by the refused sync
-    assert len(list((stick / "memories/cc/memory").glob("*.json"))) == 10
+    assert len(list((stick / "memories/cc/memory").rglob("*.json"))) == 10
     # --force carries it when truly intended
     r = courier(a, stick, "host-a", force=True)
     assert len(r.deleted_on_stick) == 9
@@ -235,7 +236,7 @@ def test_dry_run_touches_nothing(world):
     before = verify_manifest(stick)["generation"]
     r = courier(a, stick, "host-a", dry_run=True)
     assert "memories/cc/memory/m1.json" in r.to_stick
-    assert not (stick / "memories/cc/memory/m1.json").exists()
+    assert not (stick / _sk("memories/cc/memory/m1.json")).exists()
     assert verify_manifest(stick)["generation"] == before
 
 
@@ -255,7 +256,7 @@ def test_manifest_hashes_match_disk(world):
     courier(a, stick, "host-a")
     manifest = verify_manifest(stick)
     rel = "memories/cc/memory/m1.json"
-    assert manifest["files"][rel]["sha256"] == sha256_file(stick / rel)
+    assert manifest["files"][_sk(rel)]["sha256"] == sha256_file(stick / _sk(rel))
 
 
 def _git_repo(path: Path) -> Path:
@@ -387,7 +388,7 @@ def test_refused_sync_changes_nothing_and_stick_stays_syncable(world):
         courier(a, stick, "host-a")
     # The earlier channel was NOT partially applied...
     stick_copy = json.loads(
-        (stick / "memories/aaa/memory/keep.json").read_text())
+        (stick / _sk("memories/aaa/memory/keep.json")).read_text())
     assert stick_copy["summary"] == "original"
     # ...the stick is not torn (a later sync still works)...
     verify_manifest(stick)
@@ -408,12 +409,12 @@ def test_torn_stick_repair_recovers(world):
     write_mem(a, "cc", "m2", "v2")
     courier(a, stick, "host-a")
     # Simulate a yank mid-write: one stick file replaced by a torn write.
-    (stick / "memories/cc/memory/m1.json").write_text(
+    (stick / _sk("memories/cc/memory/m1.json")).write_text(
         '{"id": "m1", "summary": "half-carried edit"}')
     with pytest.raises(StickError, match="TORN GENERATION"):
         courier(b, stick, "host-b")
     manifest = repair_manifest(stick)
-    assert "memories/cc/memory/m1.json" in manifest["files"]
+    assert _sk("memories/cc/memory/m1.json") in manifest["files"]
     # Post-repair: B syncs cleanly and receives the stick's surviving truth.
     courier(b, stick, "host-b")
     assert read_mem(b, "cc", "m1")["summary"] == "half-carried edit"
@@ -457,7 +458,7 @@ def test_archived_agents_do_not_travel(world):
     write_mem(a, "cc", "m1", "live")
     write_mem(a, "cc.archived-20260101", "m1", "dead store")
     courier(a, stick, "host-a")
-    assert (stick / "memories" / "cc" / "memory" / "m1.json").exists()
+    assert (stick / _sk("memories/cc/memory/m1.json")).exists()
     assert not (stick / "memories" / "cc.archived-20260101").exists()
 
 
@@ -500,7 +501,7 @@ def enc_world(tmp_path):
 
 
 def _stick_bytes(stick: Path, rel: str) -> bytes:
-    return (stick / rel).read_bytes()
+    return (stick / _sk(rel)).read_bytes()
 
 
 def test_encrypted_roundtrip_and_opacity(enc_world):
@@ -587,7 +588,7 @@ def test_encrypted_conflict_both_winner_directions(enc_world, winner_side):
     write_mem(b, "cc", "m1", "B's edit")
     courier(b, stick, "host-b")
     hp = mem_path(a, "cc", "m1")
-    sp = stick / "memories/cc/memory/m1.json"
+    sp = stick / _sk("memories/cc/memory/m1.json")
     now = hp.stat().st_mtime
     if winner_side == "host":
         os.utime(hp, (now + 60, now + 60)); os.utime(sp, (now, now))
@@ -630,7 +631,7 @@ def test_tampered_ciphertext_fails_loud_even_after_repair(enc_world):
     a, b, stick = enc_world
     write_mem(a, "cc", "m1", "authentic")
     courier(a, stick, "host-a")
-    p = stick / "memories/cc/memory/m1.json"
+    p = stick / _sk("memories/cc/memory/m1.json")
     raw = bytearray(p.read_bytes())
     raw[-1] ^= 0xFF
     p.write_bytes(bytes(raw))
@@ -745,7 +746,7 @@ def test_encrypt_migration_is_resumable(world):
     passport = json.loads((stick / "passport.json").read_text())
     passport["enc"] = enc
     (stick / "passport.json").write_text(json.dumps(passport))
-    p1 = stick / "memories/cc/memory/m1.json"
+    p1 = stick / _sk("memories/cc/memory/m1.json")
     p1.write_bytes(SivCodec(key).encode(p1.read_bytes()))
     # Sync refuses the half-migrated stick.
     with pytest.raises(StickError, match="interrupted"):
@@ -824,9 +825,11 @@ def test_repair_works_without_key(enc_world, tmp_path):
     a, _, stick = enc_world
     write_mem(a, "cc", "m1", "v1")
     courier(a, stick, "host-a")
-    (stick / "memories/cc/memory/junk.json").write_bytes(b"torn write")
+    junk = stick / _sk("memories/cc/memory/junk.json")
+    junk.parent.mkdir(parents=True, exist_ok=True)
+    junk.write_bytes(b"torn write")
     manifest = repair_manifest(stick)     # no key, no passphrase
-    assert "memories/cc/memory/junk.json" in manifest["files"]
+    assert _sk("memories/cc/memory/junk.json") in manifest["files"]
 
 
 # ── v4.13.0 --notify: the toast layer must be unconditionally safe ──────────

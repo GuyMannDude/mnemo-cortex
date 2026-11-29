@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from agentb.stick import _sharded_key as _sk
 from agentb import stick as stickmod
 from agentb.facts_store import FactsStore
 from agentb.stick import (ENC_MAGIC, FolderCap, StickApplyError, init_stick,
@@ -81,31 +82,31 @@ def _setup(kind: str, a: Path, b: Path, stick: Path):
     path that kind writes."""
     if kind == "to_stick":
         (_mem(b) / X).write_text(json.dumps({"id": X, "v": "b2"}))
-        return "write", lambda r: r == f"{MEM}/{X}"
+        return "write", lambda r: r == _sk(f"{MEM}/{X}")
     if kind == "del_stick":
         (_mem(b) / X).unlink()
-        return "unlink", lambda r: r == f"{MEM}/{X}"
+        return "unlink", lambda r: r == _sk(f"{MEM}/{X}")
     if kind in ("both_edit_host_wins", "both_edit_stick_wins"):
         (_mem(a) / X).write_text(json.dumps({"id": X, "v": "a2"}))
         _sync(a, stick, "host-a")
         (_mem(b) / X).write_text(json.dumps({"id": X, "v": "b2"}))
-        sm_time = (stick / MEM / X).stat().st_mtime
+        sm_time = (stick / _sk(f"{MEM}/" + X)).stat().st_mtime
         hm = sm_time + 100 if kind == "both_edit_host_wins" else sm_time - 100
         os.utime(_mem(b) / X, (hm, hm))
         if kind == "both_edit_host_wins":       # the winner overwrites the stick copy
-            return "write", lambda r: r == f"{MEM}/{X}"
+            return "write", lambda r: r == _sk(f"{MEM}/{X}")
         # the stick wins: its only stick write is the host loser's backup
         return "write", lambda r: r.startswith("state/conflicts/")
     if kind == "both_edit_jsonl":
         _append(_traj(a), "a2")
         _sync(a, stick, "host-a")
         _append(_traj(b), "b2")
-        return "write", lambda r: r == f"{TRAJ}/t.jsonl"
+        return "write", lambda r: r == _sk(f"{TRAJ}/t.jsonl")
     if kind == "edit_vs_delete":
         (_mem(a) / X).unlink()
         _sync(a, stick, "host-a")
         (_mem(b) / X).write_text(json.dumps({"id": X, "v": "b2"}))
-        return "write", lambda r: r == f"{MEM}/{X}"
+        return "write", lambda r: r == _sk(f"{MEM}/{X}")
     if kind == "facts":
         _fact(b, "new", "from-b")
         return "write", lambda r: r == FACTS_REL
