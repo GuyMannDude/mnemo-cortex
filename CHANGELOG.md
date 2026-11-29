@@ -1,5 +1,55 @@
 # Changelog
 
+## Unreleased — default model off the retired gemini-2.5-flash; classify and expansion on a small model; a cut reply is a miss (2026-11-28)
+
+**Upgrading? Read this first.** OpenRouter retires `google/gemini-2.5-flash`
+on 2026-12-01, and Google's own Gemini API shuts `gemini-2.5-flash` down the
+same day. If your config names it, change that `model:` line to
+`google/gemini-3.8-flash` (OpenRouter) or `gemini-3.8-flash` (Google) and
+restart. Re-running `robot-install.sh` prints that same line for a kept
+config; it never rewrites a model you chose. Price: 3.8-flash is $0.825 /
+$4.125 per 1M tokens (in / out), against $0.30 / $2.50 for 2.5-flash.
+Save-time classification now runs on a small fast model by default
+(`google/gemini-3.5-flash-lite`): about $0.0002 a classify, against $0.0009
+to $0.0027 on 3.8-flash, which spends 137 to 575 tokens thinking first. Google
+has retired `gemini-3.7-flash` on its own API and answers those calls with
+3.8-flash; we do not know whether OpenRouter's 3.7 does the same.
+
+**Problem.** Seven shipped defaults named `google/gemini-2.5-flash`, so a
+fresh install after 2026-12-01 would get a model that no longer answers.
+Separately, reasoning models spend `max_tokens` on thinking before they
+write: the classify call asked for 8 tokens and got `"current"` or `""`
+(cut), so every save fell back to the regex suggester (the live host logged
+"LLM classification returned no valid category" 64,239 times since
+2026-11-15); the expansion call (160 tokens) got half a phrasing
+(`intent:**`), which was searched on and cached.
+
+**Fix.**
+- Defaults: reasoning `google/gemini-3.8-flash` (robot.install,
+  robot-install.sh, robot.info, agentb.yaml.example, mnemo-wiki-compile.py),
+  Google-direct wizard `gemini-3.8-flash` (agentb/cli.py), expansion
+  `google/gemini-3.5-flash-lite` (ExpansionConfig.model).
+- `agentb/retired_models.py`: the retired ids and their replacements.
+  `tests/test_retired_models.py` fails if any shipped file names one, so the
+  next retirement is caught by a test. `robot-install.sh` names a kept
+  config's retired id in one plain line.
+- Classify (`agentb/classify.py`): its own `classification.model` setting
+  (default `google/gemini-3.5-flash-lite`, the main chain behind it as
+  fallbacks). It applies only when the main reasoning provider is OpenRouter
+  (its key is reused) or `classification.api_key` is set: a local-first
+  config with OpenRouter only as a fallback keeps classifying locally. Empty
+  `classification.model` -> the main chain, as before. The cap is 1024 so a reasoning model in that slot
+  still answers. A reply cut at the cap is a miss even when it parses. Each
+  miss logs ONE line, `LLM classification returned no valid category
+  (<cut|empty|not a category>)`, once per save that misses (the dreamer
+  retries those later).
+- Providers (`agentb/providers.py`): every reasoning provider returns a
+  `Reply` (a `str`) whose `truncated` says the provider stopped at
+  `max_tokens` (OpenAI/OpenRouter `finish_reason`, Anthropic `stop_reason`,
+  Ollama `done_reason`, Google `finishReason`). A null `content` is `""`.
+- Expansion (`agentb/server.py`): a reply cut at `max_tokens`, or an empty
+  one, is a miss: no variants, nothing cached, the search runs on the
+  original query.
 ## Unreleased — the stick refuses before any write when a FAT folder would overflow; a write the OS refuses mid-apply is a plain error, not a Traceback (2026-11-28)
 
 **Problem.** A FAT folder holds at most 65,536 directory entries, however

@@ -65,7 +65,7 @@ from agentb.provenance import (
     VALID_SOURCES, VALID_CATEGORIES, DEFAULT_HIDDEN_CATEGORIES,
     suggest_category, compute_stale_warning,
 )
-from agentb.classify import classify_category, reclassify_memory_dir, is_routine_log
+from agentb.classify import classify_category, classify_reasoner, reclassify_memory_dir, is_routine_log
 from agentb.dedup import find_near_duplicates
 from agentb.redact import redact_text, redact_obj
 from agentb.capture_gate import (
@@ -859,11 +859,20 @@ async def expand_query(prompt: str, cfg: ExpansionConfig, api_key: str, api_base
             # `content` can be null on a refused/tool-only completion — coerce to
             # "" INSIDE the guard so the parse loop never sees None (a None here
             # would AttributeError past this try and 500 the live recall path).
-            text = resp.json()["choices"][0]["message"].get("content") or ""
+            choice = resp.json()["choices"][0]
+            text = choice["message"].get("content") or ""
+            finish = choice.get("finish_reason")
     except Exception as e:
         # type name matters: a bare timeout str()s to empty, hiding the cause.
         log.warning(f"query expansion call failed (no expansion this query): "
                     f"{type(e).__name__}: {e}")
+        return []
+    # A reply cut at max_tokens (a reasoning model thinks first: 3.7-flash cut
+    # 5 of 5 at 160, leaving 'intent:**') or an empty one is a MISS: no
+    # variants, nothing cached, the search runs on the original query (#7256).
+    if finish == "length" or not text.strip():
+        log.warning(f"query expansion reply {'cut at max_tokens' if finish == 'length' else 'empty'} "
+                    f"(no expansion this query): {text!r:.80}")
         return []
 
     original = prompt.strip().lower()
@@ -1039,6 +1048,9 @@ def create_app(config: Optional[AgentBConfig] = None) -> FastAPI:
         )
 
     reasoner = create_resilient_reasoning(config.reasoning)
+    # Save-time classify and the dreamer's reclassify: their own small model
+    # (classification.model), the main chain behind it (#7256).
+    classifier = classify_reasoner(config.classification, config.reasoning, reasoner)
     embedder = create_resilient_embedding(config.embedding)
     tenants = TenantManager(config)
 
@@ -2213,7 +2225,7 @@ def create_app(config: Optional[AgentBConfig] = None) -> FastAPI:
             category_match_keywords_field = None
         elif config.classification.enabled:
             category_used, classified_by = await classify_category(
-                reasoner, summary, key_facts,
+                classifier, summary, key_facts,
                 use_breaker=not req.batch,
                 max_input_chars=config.classification.max_input_chars,
             )
@@ -3708,7 +3720,7 @@ def create_app(config: Optional[AgentBConfig] = None) -> FastAPI:
                 try:
                     _vec = tenant["vec"]
                     rstats = await reclassify_memory_dir(
-                        tenant["memory_dir"], reasoner,
+                        tenant["memory_dir"], classifier,
                         limit=config.classification.dreamer_max_per_cycle,
                         max_input_chars=config.classification.max_input_chars,
                         use_breaker=False,

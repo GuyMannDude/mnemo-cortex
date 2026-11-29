@@ -173,6 +173,15 @@ class ClassificationConfig:
     enabled: bool = True
     max_input_chars: int = 1500       # truncate memory text before the classify call
     dreamer_max_per_cycle: int = 200  # cap reclassifications per nightly maintenance pass
+    # #7256: the classify call runs on its own small model, the way expansion
+    # does: one label word needs no reasoning model (lite answered with 0
+    # reasoning tokens, ~$0.0002 a call; 3.8-flash spent 137-575, up to
+    # $0.0027). It applies when the main reasoning provider is OpenRouter (its
+    # key is reused) or api_key is set here. Empty model, or any other main
+    # provider -> classify uses the main reasoning chain, as before.
+    model: str = "google/gemini-3.5-flash-lite"
+    api_key: str = ""
+    api_base: str = ""
 
 
 @dataclass
@@ -249,7 +258,7 @@ class ExpansionConfig:
     # spending up to this long to try is worth it; still well under bridge timeout.
     timeout_ms: int = 2500
     min_query_words: int = 3       # skip expansion for short/entity-lookup queries
-    model: str = "google/gemini-2.5-flash"  # fast model for phrasing generation (OpenRouter)
+    model: str = "google/gemini-3.5-flash-lite"  # fast model for phrasing generation (OpenRouter)
     # api_key / api_base default to whatever OpenRouter provider is already
     # configured for reasoning (resolved at server startup); set here only to
     # override. No key anywhere → expansion silently no-ops.
@@ -471,8 +480,11 @@ def _parse_config(raw: dict) -> AgentBConfig:
         cfg.cache = CacheConfig(**{k: c[k] for k in c if hasattr(CacheConfig, k)})
     if "classification" in raw and raw["classification"]:
         cl = raw["classification"]
-        cfg.classification = ClassificationConfig(
-            **{k: cl[k] for k in cl if hasattr(ClassificationConfig, k)})
+        cl_kwargs = {k: cl[k] for k in cl if hasattr(ClassificationConfig, k)}
+        for sk in ("api_key", "api_base"):
+            if sk in cl_kwargs:
+                cl_kwargs[sk] = _resolve_env(cl_kwargs[sk])
+        cfg.classification = ClassificationConfig(**cl_kwargs)
     if "dedup" in raw and raw["dedup"]:
         dd = raw["dedup"]
         cfg.dedup = DedupConfig(

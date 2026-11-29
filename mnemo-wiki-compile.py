@@ -7,7 +7,7 @@ wiki is wrong, fix the source memories in Mnemo and recompile.
 
 Designed to run as a nightly cron, typically 15 minutes after the
 mnemo-dream synthesis. Same data sources as Dreaming (AgentB writebacks
-+ Mnemo v2 SQLite), same LLM (gemini-2.5-flash via OpenRouter by default),
++ Mnemo v2 SQLite), same LLM (gemini-3.8-flash via OpenRouter by default),
 but produces topic-axis pages instead of a time-axis daily brief.
 
 Per-page failures do NOT kill the run — bad LLM call → alert → continue.
@@ -86,7 +86,7 @@ COMPILE_STATE_PATH = WIKI_DIR / ".compile-state.json"
 COMPILE_LOG_DIR = AGENTB_DATA_DIR / "wiki-compile-log"
 
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
-WIKI_MODEL = os.getenv("MNEMO_WIKI_MODEL", "google/gemini-2.5-flash")
+WIKI_MODEL = os.getenv("MNEMO_WIKI_MODEL", "google/gemini-3.8-flash")
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 # Discord alert config (optional — leave token file missing to disable alerts)

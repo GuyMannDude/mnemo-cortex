@@ -217,7 +217,7 @@ print(f"DATA_DIR={shquote(expand(svc.get('data_dir', '~/.mnemo-cortex')))}")
 
 rs = data.get("reasoning") or {}
 print(f"REASON_PROVIDER={shquote(rs.get('provider', 'openrouter'))}")
-print(f"REASON_MODEL={shquote(rs.get('model', 'google/gemini-2.5-flash'))}")
+print(f"REASON_MODEL={shquote(rs.get('model', 'google/gemini-3.8-flash'))}")
 print(f"REASON_API_BASE={shquote(rs.get('api_base', 'https://openrouter.ai/api/v1'))}")
 print(f"REASON_API_KEY_ENV={shquote(key_env(rs, 'OPENROUTER_API_KEY'))}")
 
@@ -714,6 +714,18 @@ PY
     emit false "The server could not load $CONFIG_FILE (see stderr)."
   fi
   mkdir -p "$EFFECTIVE_DATA_DIR"/{memory,logs}
+
+  # A kept config can name a model its provider has since retired. Say so in
+  # one plain line per id; never rewrite a model the user chose.
+  if [ "$KEPT_CONFIG" = true ]; then
+    agentb_py "$CONFIG_FILE" <<'PY' | while IFS= read -r line; do log "$line"; done
+import sys
+from agentb.config import load_config
+from agentb.retired_models import retired_lines
+for line in retired_lines(load_config(sys.argv[1]), sys.argv[1]):
+    print(line)
+PY
+  fi
 
   set_step config "$(python3 -c 'import json,sys;print(json.dumps({"ok": True, "config_path": sys.argv[1], "env_path": sys.argv[2], "data_dir": sys.argv[3], "kept_existing_config": sys.argv[4] == "true"}))' "$CONFIG_FILE" "$ENV_FILE" "$EFFECTIVE_DATA_DIR" "$KEPT_CONFIG")"
 fi

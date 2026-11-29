@@ -58,6 +58,42 @@ _SYSTEM_PROMPT = (
 
 DEFAULT_MAX_INPUT_CHARS = 1500
 
+# Room for the reply. A reasoning model spends max_tokens on thinking first:
+# at the old 8, gemini-3.7-flash returned "current" and "" cut at the cap,
+# 2 of 2, and classified nothing (#7256). 3.8-flash spent 137-575 reasoning
+# tokens on this prompt. A model that answers at once stops after one word,
+# so the cap costs it nothing.
+CLASSIFY_MAX_TOKENS = 1024
+
+
+def classify_reasoner(cls_cfg, reasoning_cfg, reasoner):
+    """The reasoner the classify call uses: cls_cfg.model on OpenRouter, with
+    the main chain behind it as fallbacks; or `reasoner` itself when the
+    setting is empty or the main reasoning provider is not OpenRouter.
+
+    Only the PRIMARY's key counts (unlike expansion, which runs only when
+    asked): classify runs on every save, and a local-first config that keeps
+    OpenRouter as a fallback must not start sending every save to it. An
+    explicit classification.api_key opts in."""
+    if not cls_cfg.model:
+        return reasoner
+    key, base = cls_cfg.api_key, cls_cfg.api_base
+    p = reasoning_cfg.primary
+    if not key and p.provider == "openrouter" and p.api_key:
+        key, base = p.api_key, base or p.api_base
+    if not key:
+        return reasoner
+    from agentb.config import ProviderConfig, ResilientProviderConfig
+    from agentb.providers import create_resilient_reasoning
+    return create_resilient_reasoning(ResilientProviderConfig(
+        primary=ProviderConfig(provider="openrouter", model=cls_cfg.model, api_key=key,
+                               api_base=base or "https://openrouter.ai/api/v1",
+                               timeout=reasoning_cfg.primary.timeout),
+        fallbacks=[reasoning_cfg.primary, *reasoning_cfg.fallbacks],
+        circuit_breaker_threshold=reasoning_cfg.circuit_breaker_threshold,
+        circuit_breaker_cooldown=reasoning_cfg.circuit_breaker_cooldown,
+    ))
+
 # Routine-log signatures (the Tier-2 firehose). Cheap, no LLM.
 _AUTOSYNC_RE = re.compile(r"\(auto-sync from JSONL", re.IGNORECASE)
 _TOOLONLY_RE = re.compile(r"^(CC|Opie|Rocky|Dave)?\s*invoked tool[: ]", re.IGNORECASE)
@@ -146,12 +182,18 @@ async def classify_category(
     if reasoner is not None and text:
         try:
             raw = await reasoner.generate(
-                text, system=_SYSTEM_PROMPT, max_tokens=8, use_breaker=use_breaker
+                text, system=_SYSTEM_PROMPT, max_tokens=CLASSIFY_MAX_TOKENS,
+                use_breaker=use_breaker,
             )
-            cat = _parse_category(raw)
+            # A reply cut at max_tokens is a miss even when it parses: "current"
+            # is the front of "current_state", not an answer.
+            cut = getattr(raw, "truncated", False)
+            cat = None if cut else _parse_category(raw or "")
             if cat:
                 return cat, "llm"
-            log.warning(f"LLM classification returned no valid category: {raw!r:.80}")
+            # ONE stable line per miss, the reason named (a daily count reads it).
+            reason = "cut" if cut else ("empty" if not (raw or "").strip() else "not a category")
+            log.warning(f"LLM classification returned no valid category ({reason}): {raw!r:.80}")
         except Exception as e:
             log.warning(f"LLM classification failed, falling back to regex: {e}")
 

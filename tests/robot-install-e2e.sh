@@ -167,7 +167,7 @@ import json, sys
 out, port, host, orp, ollama = sys.argv[1:6]
 json.dump({
   "service": {"host": host, "port": int(port), "data_dir": "~/.mnemo-cortex"},
-  "reasoning": {"provider": "openrouter", "model": "google/gemini-2.5-flash",
+  "reasoning": {"provider": "openrouter", "model": "google/gemini-3.8-flash",
                 "api_base": f"http://127.0.0.1:{orp}", "api_key_env": "OPENROUTER_API_KEY"},
   "embedding": {"provider": "ollama", "model": "nomic-embed-text", "api_base": ollama},
 }, open(out, "w"))
@@ -294,7 +294,7 @@ else
   PA=$(free_port); install a "$(manifest "$PA")"
   [ "$RC" = 0 ] && pass "ok:true" || fail "rc=$RC: $(jget "$WORK/a.json" 'd.get("error")')"
   h=$(health "$PA")
-  [ "$(python3 -c 'import json,sys;d=json.loads(sys.argv[1]);print(d["reasoning"]["primary"],d["reasoning"]["healthy"])' "$h" 2>/dev/null)" = "openrouter/google/gemini-2.5-flash True" ] \
+  [ "$(python3 -c 'import json,sys;d=json.loads(sys.argv[1]);print(d["reasoning"]["primary"],d["reasoning"]["healthy"])' "$h" 2>/dev/null)" = "openrouter/google/gemini-3.8-flash True" ] \
     && pass "/health: configured reasoning provider, key accepted" || fail "/health: $h"
   grep -q "^AGENTB_CONFIG=" "$WORK/a/.config/mnemo-cortex/mnemo-cortex.env" && pass "env file points at the config" || fail "no AGENTB_CONFIG in env file"
   grep -q "sk-or-" "$WORK/a/.config/mnemo-cortex/mnemo-cortex.yaml" && fail "key value written into the yaml" || pass "no key value in the yaml"
@@ -314,6 +314,12 @@ else
   [ "$(jget "$WORK/b.json" 'd["steps"]["migration"]["reasoning_from"] + " -> " + d["steps"]["migration"]["reasoning_to"]')" = "ollama/qwen2.5:32b-instruct -> openrouter/google/gemini-2.5-flash" ] \
     && pass "reasoning change reported" || fail "reasoning change not reported"
   grep -q "reasoning changes:" "$WORK/b.err" && pass "reasoning change logged in plain words" || fail "no reasoning-change log line"
+  # The kept config is last month's: it names the retired id. One plain line,
+  # the config left as the user wrote it.
+  [ "$(grep -c "your config names google/gemini-2.5-flash under reasoning, and OpenRouter retires it" "$WORK/b.err")" = 1 ] \
+    && pass "retired reasoning model named once" || fail "retired-model line: $(grep -c 'your config names' "$WORK/b.err") lines"
+  grep -q "model: google/gemini-2.5-flash" "$WORK/b/.config/mnemo-cortex/mnemo-cortex.yaml" \
+    && pass "the user's model line left alone" || fail "kept config's model was rewritten"
   r=$(curl -s -m 60 -X POST "http://127.0.0.1:$PB/context" -H 'Content-Type: application/json' \
       -d '{"prompt":"where does the blue teapot live","agent_id":"old-agent","max_results":2}')
   grep -q "shelf three" <<<"$r" && pass "old memory recalled through the new server" || fail "recall: $r"

@@ -82,6 +82,22 @@ _alerter = _EmbedAlerter()
 #  Base Classes
 # ─────────────────────────────────────────────
 
+class Reply(str):
+    """A reply's text that also says whether the provider cut it at max_tokens.
+
+    It is a str, so every caller that wants the text alone is unchanged. A
+    reasoning model can spend the whole max_tokens budget thinking and hand
+    back empty or cut text (OpenRouter: finish_reason "length"); a caller that
+    needs a whole answer checks `truncated` (#7256)."""
+
+    truncated: bool = False
+
+    def __new__(cls, text, truncated: bool = False):
+        obj = super().__new__(cls, text or "")
+        obj.truncated = bool(truncated)
+        return obj
+
+
 class ReasoningProvider(ABC):
     def __init__(self, config: ProviderConfig):
         self.config = config
@@ -486,7 +502,8 @@ class OllamaReasoning(ReasoningProvider):
         async with httpx.AsyncClient(timeout=self.config.timeout) as client:
             resp = await client.post(f"{self.config.api_base}/api/generate", json=payload)
             resp.raise_for_status()
-            return resp.json().get("response", "")
+            data = resp.json()
+            return Reply(data.get("response"), data.get("done_reason") == "length")
 
     async def health_check(self) -> bool:
         import httpx
@@ -541,7 +558,8 @@ class OpenAIReasoning(ReasoningProvider):
                                      json={"model": self.config.model, "messages": messages,
                                            "max_tokens": max_tokens, "temperature": 0.3})
             resp.raise_for_status()
-            return resp.json()["choices"][0]["message"]["content"]
+            choice = resp.json()["choices"][0]
+            return Reply(choice["message"].get("content"), choice.get("finish_reason") == "length")
 
     async def health_check(self) -> bool:
         import httpx
@@ -594,12 +612,13 @@ class AnthropicReasoning(ReasoningProvider):
             # Newer Claude models think by default, so a thinking block can come
             # before the answer. Only text blocks carry it (same as mnemo-dream).
             blocks = data.get("content")
+            cut = data.get("stop_reason") == "max_tokens"
             if not isinstance(blocks, list):
-                return ""
-            return "".join(
+                return Reply("", cut)
+            return Reply("".join(
                 b.get("text", "") for b in blocks
                 if isinstance(b, dict) and b.get("type") == "text"
-            )
+            ), cut)
 
     async def health_check(self) -> bool:
         # Real auth probe (v4.1) — GET /models is free and 401s on a bad key.
@@ -673,7 +692,8 @@ class OpenRouterReasoning(ReasoningProvider):
                                      json={"model": self.config.model, "messages": messages,
                                            "max_tokens": max_tokens, "temperature": 0.3})
             resp.raise_for_status()
-            return resp.json()["choices"][0]["message"]["content"]
+            choice = resp.json()["choices"][0]
+            return Reply(choice["message"].get("content"), choice.get("finish_reason") == "length")
 
     async def health_check(self) -> bool:
         return await _openrouter_auth_ok(self.config)
@@ -711,9 +731,10 @@ class GoogleReasoning(ReasoningProvider):
             resp.raise_for_status()
             candidates = resp.json().get("candidates", [])
             if candidates:
+                cut = candidates[0].get("finishReason") == "MAX_TOKENS"
                 parts = candidates[0].get("content", {}).get("parts", [])
-                return parts[0].get("text", "") if parts else ""
-            return ""
+                return Reply(parts[0].get("text", "") if parts else "", cut)
+            return Reply("")
 
     async def health_check(self) -> bool:
         return await _google_auth_ok(self.config)

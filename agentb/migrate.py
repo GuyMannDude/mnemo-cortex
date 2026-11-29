@@ -31,7 +31,7 @@ from rich.table import Table
 
 from agentb.config import load_config, get_agent_data_dir
 from agentb.providers import create_resilient_reasoning
-from agentb.classify import reclassify_memory_dir
+from agentb.classify import classify_reasoner, reclassify_memory_dir
 
 console = Console()
 
@@ -169,7 +169,9 @@ async def run_migration(agent_ids: list[str], *, dry_run: bool, backup: bool,
                         config=None, reasoner=None) -> list[dict]:
     config = config or load_config()
     if reasoner is None:
-        reasoner = create_resilient_reasoning(config.reasoning)  # own instance — never
+        reasoner = classify_reasoner(  # own instance — never
+            config.classification, config.reasoning,
+            create_resilient_reasoning(config.reasoning))
     max_input_chars = config.classification.max_input_chars       # touches the live breaker
     results = []
     for agent_id in agent_ids:

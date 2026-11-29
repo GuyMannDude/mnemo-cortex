@@ -63,7 +63,7 @@ Mnemo Cortex needs two models: one for embeddings (semantic search) and one for 
 |------|-----------|-----------|------|-------|
 | **Local** | Ollama nomic-embed-text | Ollama qwen2.5:32b-instruct | $0 | GPU + Ollama |
 | **Cloud (OpenAI)** | OpenAI text-embedding-3-small | OpenAI gpt-4.1-nano | ~$0.05/mo | API key |
-| **Cloud (Google)** | Google gemini-embedding-001 | Google gemini-2.5-flash | ~$0.05/mo | API key |
+| **Cloud (Google)** | Google gemini-embedding-001 | Google gemini-3.8-flash | ~$0.05/mo | API key |
 | **Custom** | Any endpoint | Any endpoint | Varies | You configure |
 
 > **Embedding size:** Mnemo's index holds 768 numbers per memory, and the server will not start with an embedding model that answers another size. Ollama nomic-embed-text gives 768. OpenAI's text-embedding-3 models are asked for 768 automatically. For Google, set `extra: {output_dimensionality: 768}` on the embedding provider.

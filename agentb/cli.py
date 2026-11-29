@@ -287,7 +287,7 @@ def _configure_provider(provider: str, role: str) -> dict:
     elif provider == "google":
         config["api_key"] = Prompt.ask("  API key (or env var like ${GEMINI_API_KEY})")
         if role == "reasoning":
-            config["model"] = Prompt.ask("  Model", default="gemini-2.5-flash")
+            config["model"] = Prompt.ask("  Model", default="gemini-3.8-flash")
         else:
             config["model"] = Prompt.ask("  Model", default="gemini-embedding-001")
 

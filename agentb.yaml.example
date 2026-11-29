@@ -39,11 +39,11 @@ default_persona: default
 # ── Reasoning Provider (with fallback chain) ──
 # Used for preflight checks, summarization, and Dreamer synthesis.
 # If primary fails, falls through to fallbacks. Sparks default ships
-# OpenRouter primary because gemini-2.5-flash gives sharper Dreamer
-# briefs at near-zero cost; local Ollama is a no-cost fallback.
+# OpenRouter primary (gemini-3.8-flash) at low cost; local Ollama is a
+# no-cost fallback.
 reasoning:
   provider: openrouter
-  model: google/gemini-2.5-flash
+  model: google/gemini-3.8-flash
   api_key: ${OPENROUTER_API_KEY}
   api_base: https://openrouter.ai/api/v1
   timeout: 30
@@ -204,8 +204,8 @@ agents:
 #                           (logs a warning; this path is due to be removed)
 #   MNEMO_URL             — Mnemo HTTP base (default http://localhost:50001)
 #   MNEMO_DREAM_MODEL     — synthesis model; must be an id the selected provider
-#                           serves (default claude-haiku-5-5 on the Claude API,
-#                           google/gemini-2.5-flash on OpenRouter)
+#                           serves (default claude-haiku-5-5; the Dreamer runs on
+#                           the Claude API only and needs a Claude model id)
 #   MNEMO_DREAM_AGENTS    — comma-separated agent allowlist; omit to
 #                           auto-discover from ~/.agentb/agents/*/memory/
 #   DREAM_SKIP_FACTS      — set to 1 to disable Stage 0.5 fact extraction
