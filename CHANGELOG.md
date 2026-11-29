@@ -88,6 +88,20 @@ watcher's line and the Windows toast quoting; the watcher releases lock
 handles in every tenant (kills the one-tenant-release mutant). All fail on
 9f9c8b0; 34 mutants each turn a file red.
 
+**Known gaps (found in review, not fixed yet).** The part-way state line is
+read from manifest entries, and two corners read wrong. (1) A JSONL
+union-merge whose readback check fails AFTER the merged file has replaced the
+stick's copy is reported as "still matches its manifest", though that file no
+longer does. The next sync's manifest check refuses the stick as torn, so
+nothing is lost, but the line is wrong. (2) The "N new file(s) had reached
+the stick" count also includes files that were already on the stick, agreed
+with the host and were not in the manifest. Tests: the pre-flight's write
+list is pinned for plain host-to-stick copies only; its conflict restore,
+loser backup, JSONL merge and facts entries were compared by hand with what a
+real sync writes (they match) and have no test yet, nor do the "manifest
+written, passport not" line and the escaped text on `stick init`, `unlock`,
+`encrypt`, `brain-clone` and `repair`.
+
 ## Unreleased — the boot's lane-freshness line prints the commit's local date, not UTC (2026-11-28)
 
 **Problem.** `agent_startup` prints "Today" in local time, but the LANE
