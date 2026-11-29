@@ -1,5 +1,93 @@
 # Changelog
 
+## Unreleased — the stick refuses before any write when a FAT folder would overflow; a write the OS refuses mid-apply is a plain error, not a Traceback (2026-11-28)
+
+**Problem.** A FAT folder holds at most 65,536 directory entries, however
+much free space the volume has, and a memory file's 21-character name costs 3
+(two long-name entries and its 8.3 entry). On 11-27 a forced `stick sync` on
+the IGOR-2 host planned +13,501 files into a stick folder that already held
+17,446; the folder filled at 21,844, the OS answered `PermissionError` (Windows
+reports a full FAT folder as access denied), the Traceback reached the human,
+and the stick was left TORN at generation 42. Nothing checked the folder
+before writing. Separately, the refusal line printed a StickError through
+Rich markup, which ate `[dreamer]`, so the log never said which channel the
+mass-delete guard had tripped on.
+
+**Fix (`agentb/stick.py`, `agentb/cli.py`).**
+- **Pre-flight, step 2b of `sync`**: after the plan pass (so in `--dry-run`
+  too) and before the brain or any channel writes, every stick folder the plan
+  writes to is counted: entries now (each name's real cost, plus `.` and `..`)
+  + each new name the plan adds there (a new sub-folder's name counts in its
+  parent) + the largest `.tmp` name a write there puts beside its target.
+  Over the cap = `StickError` `FOLDER FULL (folder=…)` with the count, the cap,
+  the file system and the way out (reformat exFAT, or the split-folder layout
+  to come). Nothing is written, the manifest and generation stay, and
+  `--force` does not override it. Deletes are not subtracted: the apply pass
+  interleaves them with the adds.
+- **File system**: Linux reads `/proc/self/mountinfo` (longest mount point
+  holding the stick, `\040` unescaped); Windows calls `GetVolumePathNameW` +
+  `GetVolumeInformationW` (ctypes, no new dependency, no privilege). FAT
+  (`vfat`, `msdos`, `FAT`, `FAT32`, …) has the cap; ext4, btrfs, xfs, exFAT,
+  NTFS, ReFS, APFS and the like are not checked. Anything else, macOS
+  included (no probe there), is **unknown**: one warning line in the report,
+  never a refusal: a guess that refused a good stick would block every sync.
+  `sync(folder_cap=FolderCap(...))` injects the cap.
+- **Mid-apply errors** (steps 5 and 6): an `OSError`, or a readback
+  `StickError`, becomes `StickApplyError` (a `StickError`) carrying the OS
+  reason (`PermissionError errno 13 …: Permission denied`) and the path, and
+  the stick's real state, read from the manifest entries the pass had
+  updated (they change only after a write lands): TORN when an entry the
+  manifest listed was replaced or removed, facts included; "still matches its
+  manifest" when only new files, or only host-side writes, had landed; or
+  manifest written, passport not. "It is full" is added only for a STICK path
+  whose folder counts at the cap (after a failed rename the leftover `.tmp`
+  is already counted, so the target name is what must fit). The CLI prints
+  these as `SYNC FAILED`; refusals stay `SYNC REFUSED`.
+- A stick that refuses the lock write (read-only, write-protected, remounted
+  `ro` after FAT errors) and a folder the pre-flight cannot list are now
+  StickErrors that say what the OS said, not Tracebacks.
+- **Rich markup**: every `console.print` of a StickError in `cli.py`, and the
+  watcher's `sync FAILED` line, escape the text. The mass-delete guard now
+  names `channel=<name>` instead of `[<name>]`. The Windows toast's XML rides
+  in a PowerShell single-quoted string; a `'` in the body ended it early and
+  the toast never showed. It is now doubled, and so are the curly quotes
+  PowerShell also ends one on (U+2018 to U+201B).
+
+**Sources.** Microsoft, "FAT: General Overview of On-Disk Format" v1.02:
+a driver "must not allow a directory [...] to be larger than 65,536 * 32
+(2,097,152) bytes". Linux `include/uapi/linux/msdos_fs.h`:
+`FAT_MAX_DIR_ENTRIES (65536)`, and `struct msdos_dir_slot` holds 13 UTF-16
+characters per long-name entry (`name0_4[10]`, `name5_10[12]`,
+`name11_12[4]`).
+
+**Measured** (`tests/fat32_probe.py`, a real vfat loop mount on IGOR,
+Linux 7.0): plain creates of 16-hex `.json` names stop at **21,844** files
+(the IGOR-2 count); the stick's own write path (`name.tmp`, then
+`os.replace`) stops at **21,843**, because the temp name needs its 3 entries
+beside the last file. The pre-flight's arithmetic gives the same 21,843.
+Linux answers a full folder with `ENOSPC` (errno 28; Windows says access
+denied), and the failed rename leaves its `.tmp` behind (scans skip it). A
+real `sync` (file system detected, no injected cap) carried 21,843 memories
+into the FAT32 folder; with one more on the host it refused `FOLDER FULL`
+(65,531 now + 3 + 3 = 65,537 > 65,536), the stick's tree byte-identical and
+the generation unchanged.
+
+**Tests** (`tests/test_stick_folder_cap.py`, 41; `tests/test_cross_process_lock.py`,
+2): the entry math; fits-exactly and one-more-refused with stick, host and
+generation untouched; exactly AT the cap fits; `--force` and `--dry-run`
+refuse too; only the full folder is named; a new tenant's name counts in
+`memories/`; no-cap and unknown file systems; the mountinfo parse (longest
+mount, `\040`); detection names a real file system on the runner (Linux and
+Windows); a denied write mid-apply is a StickApplyError with the OS reason,
+TORN only when listed files changed (a host-only conflict restore is not),
+"full" only for a stick folder the count says is full (never a host folder,
+and the target name after a failed rename); a readback failure mid-apply,
+a read-only stick and an uncountable folder are StickErrors;
+bracketed text survives the refusal line, the `SYNC FAILED` label, the
+watcher's line and the Windows toast quoting; the watcher releases lock
+handles in every tenant (kills the one-tenant-release mutant). All fail on
+9f9c8b0; 34 mutants each turn a file red.
+
 ## Unreleased — the stick watcher lets go of its lock files between passes; the guarded re-read never reads a stat error as absent (2026-11-27)
 
 **Problem.** `mnemo stick watch` runs for days and takes host record locks

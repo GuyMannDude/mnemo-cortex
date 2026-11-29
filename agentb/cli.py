@@ -26,6 +26,7 @@ from pathlib import Path
 
 import click
 from rich.console import Console
+from rich.markup import escape as markup_escape
 from rich.panel import Panel
 from rich.table import Table
 from rich.prompt import Prompt, Confirm
@@ -1627,6 +1628,13 @@ def _stick_report(report) -> None:
         console.print("  [dim]nothing to carry — already in sync[/]")
 
 
+def _ps_single_quoted(text: str) -> str:
+    """Body for a PowerShell single-quoted string: every quote character
+    PowerShell ends one on (' and U+2018-U+201B) doubled."""
+    import re
+    return re.sub("['\u2018\u2019\u201a\u201b]", lambda m: m[0] * 2, text)
+
+
 def _notify_desktop(title: str, body: str) -> None:
     """Best-effort desktop toast for unattended watch mode.
 
@@ -1654,7 +1662,9 @@ def _notify_desktop(title: str, body: str) -> None:
                 "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom."
                 "XmlDocument, ContentType = WindowsRuntime] | Out-Null; "
                 "$x = New-Object Windows.Data.Xml.Dom.XmlDocument; "
-                f"$x.LoadXml('{xml}'); "
+                # a PowerShell single-quoted string ends at a bare ' (or a
+                # curly one, U+2018-U+201B): double each
+                f"$x.LoadXml('{_ps_single_quoted(xml)}'); "
                 "$id = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}"
                 "\\WindowsPowerShell\\v1.0\\powershell.exe'; "
                 "[Windows.UI.Notifications.ToastNotificationManager]::"
@@ -1970,7 +1980,8 @@ def _stick_run_sync(mount, tenants, brain, force, dry_run, notify=False,
     loudly AND returns False, because the human's next move is to unmount
     by hand before pulling."""
     from agentb.config import load_config
-    from agentb.stick import StickError, load_host_config, sync as stick_sync_run
+    from agentb.stick import (StickApplyError, StickError, load_host_config,
+                              sync as stick_sync_run)
 
     config = load_config()
     data_dir = Path(config.data_dir)
@@ -1990,11 +2001,14 @@ def _stick_run_sync(mount, tenants, brain, force, dry_run, notify=False,
             force=force, dry_run=dry_run,
         )
     except StickError as e:
-        console.print(f"[bold red]SYNC REFUSED[/] {e}")
+        # escape: the text names paths and channels, and Rich markup would
+        # eat a bracketed one (snag-stick-refusal-rich-eats-channel-name)
+        what = "SYNC FAILED" if isinstance(e, StickApplyError) else "SYNC REFUSED"
+        console.print(f"[bold red]{what}[/] {markup_escape(str(e))}")
         if notify:
             # a refusal in unattended mode MUST surface — it means the stick
             # needs a human (torn generation, guard trip, wrong key)
-            _notify_desktop("Cortex Stick — SYNC REFUSED", str(e)[:180])
+            _notify_desktop(f"Cortex Stick — {what}", str(e)[:180])
         return False
     if out is not None:
         out.append(report)
@@ -2076,7 +2090,7 @@ def stick_init_cmd(mount, name, encrypt, passphrase_file):
         if passphrase is not None:
             unlock_stick(stick_dir, Path(load_config().data_dir), passphrase)
     except StickError as e:
-        console.print(f"[red]{e}[/]")
+        console.print(f"[red]{markup_escape(str(e))}[/]")
         raise SystemExit(1)
     console.print(f"[green]✓[/] Provisioned Cortex Stick at [bold]{stick_dir}[/]")
     if passphrase is not None:
@@ -2115,7 +2129,7 @@ def stick_unlock_cmd(mount, passphrase_file):
     try:
         key_path = unlock_stick(stick_dir, data_dir, passphrase)
     except StickError as e:
-        console.print(f"[red]{e}[/]")
+        console.print(f"[red]{markup_escape(str(e))}[/]")
         raise SystemExit(1)
     console.print(f"[green]✓ unlocked[/] — key stored at [bold]{key_path}[/]. "
                   "Now run: mnemo-cortex stick sync")
@@ -2153,7 +2167,7 @@ def stick_encrypt_cmd(mount, passphrase_file):
             (stick_dir / "passport.json").read_text(encoding="utf-8")).get("stick_id", "")
         key_path = save_stick_key(data_dir, stick_id, result["key"])
     except StickError as e:
-        console.print(f"[bold red]ENCRYPT REFUSED[/] {e}")
+        console.print(f"[bold red]ENCRYPT REFUSED[/] {markup_escape(str(e))}")
         raise SystemExit(1)
     console.print(
         f"[green]✓ encrypted[/] {result['files_encrypted']} file(s) on "
@@ -2182,7 +2196,7 @@ def stick_brain_clone_cmd(dest, mount):
     try:
         cloned = clone_brain_from_stick(stick_dir, data_dir, Path(dest))
     except StickError as e:
-        console.print(f"[red]{e}[/]")
+        console.print(f"[red]{markup_escape(str(e))}[/]")
         raise SystemExit(1)
     console.print(f"[green]✓[/] Brain cloned to [bold]{cloned}[/] — set it as "
                   f"brain_repo in {data_dir / 'stick.json'} to courier it.")
@@ -2267,7 +2281,7 @@ def stick_repair_cmd(mount):
     try:
         manifest = repair_manifest(stick_dir, unreadable=unreadable)
     except StickError as e:
-        console.print(f"[red]{e}[/]")
+        console.print(f"[red]{markup_escape(str(e))}[/]")
         raise SystemExit(1)
     console.print(f"[green]✓ repaired[/] — manifest rebuilt over "
                   f"{len(manifest['files'])} file(s), "
@@ -2327,7 +2341,8 @@ def stick_watch_cmd(poll, interval, notify, eject):
                 # the human, and wait for the next plug-in (or `interval`)
                 # instead of hammering the same failure every poll.
                 console.print_exception()
-                console.print(f"[red]sync FAILED:[/] {type(e).__name__}: {e}")
+                console.print(f"[red]sync FAILED:[/] {type(e).__name__}: "
+                              f"{markup_escape(str(e))}")
                 if notify:
                     _notify_desktop("Cortex Stick — sync FAILED, nothing moved",
                                     f"{type(e).__name__}: {str(e)[:160]}")

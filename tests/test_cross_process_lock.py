@@ -1069,3 +1069,56 @@ def test_stick_watch_lets_go_even_when_a_pass_fails(tmp_path, monkeypatch, exc):
         assert isinstance(res.exception, _StopWatch), (res.exception, res.output)
         assert "sync FAILED" in res.output and "boom after a lock" in res.output
     assert seen == [NO_HANDLES], seen
+
+
+def test_stick_watch_lets_go_in_every_tenant(tmp_path, monkeypatch):
+    """Rider (#7233): the release covers the whole data dir. A pass that
+    writes in two tenants leaves no handle in either (a release of
+    data_dir/agents/cc alone kept the dreamer tenant's)."""
+    from agentb import fsutil
+    a, b, stick = _two_hosts(tmp_path)
+    d1 = a / "agents" / "dreamer" / "memory" / "d1.json"
+    d1.parent.mkdir(parents=True)
+    d1.write_text(json.dumps({"id": "d1", "summary": "v1"}))
+    sync(a, stick, host_id="host-a", pad=False)
+    sync(b, stick, host_id="host-b", pad=False)     # b now has both tenants
+    _no_handles_to_start(b)
+    _mem(a, "m1").write_text(json.dumps({"id": "m1", "summary": "v2"}))
+    d1.write_text(json.dumps({"id": "d1", "summary": "v2"}))
+    sync(a, stick, host_id="host-a", pad=False)     # the pass pulls both: locked writes
+    real_lock_fd, opened, seen = fsutil._lock_fd, [], []
+
+    def lock_fd(p):
+        opened.append(Path(p).relative_to(b).parts[:2])
+        return real_lock_fd(p)
+
+    monkeypatch.setattr(fsutil, "_lock_fd", lock_fd)
+
+    def between_passes(n):
+        seen.append(_lock_handles_under(b))
+        raise _StopWatch
+
+    res = _watch(monkeypatch, b, stick, between_passes)
+    assert isinstance(res.exception, _StopWatch), (res.exception, res.output)
+    assert {("agents", "cc"), ("agents", "dreamer")} <= set(opened), opened
+    assert seen == [NO_HANDLES], seen
+    assert json.loads((b / "agents/dreamer/memory/d1.json").read_text())["summary"] == "v2"
+
+
+def test_stick_watch_failed_line_keeps_bracketed_text(tmp_path, monkeypatch):
+    """#7233 leg 3: the watcher's `sync FAILED` line goes through Rich
+    markup; a bracketed name in the error must reach the log."""
+    import agentb.stick
+    a, b, stick = _two_hosts(tmp_path)
+
+    def failing_sync(*a, **kw):
+        raise RuntimeError("[dreamer] boom")
+
+    monkeypatch.setattr(agentb.stick, "sync", failing_sync)
+
+    def between_passes(n):
+        raise _StopWatch
+
+    res = _watch(monkeypatch, b, stick, between_passes)
+    assert isinstance(res.exception, _StopWatch), (res.exception, res.output)
+    assert "sync FAILED: RuntimeError: [dreamer] boom" in res.output, res.output

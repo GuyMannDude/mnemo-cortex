@@ -29,10 +29,12 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -92,6 +94,11 @@ def default_host_id() -> str:
 
 class StickError(RuntimeError):
     """Loud failure — sync refuses rather than guessing."""
+
+
+class StickApplyError(StickError):
+    """The apply pass stopped part-way: some files landed, the manifest did
+    not. Not a refusal; the CLI says FAILED, not REFUSED."""
 
 
 def _rmtree_writable(path: Path) -> None:
@@ -844,7 +851,7 @@ def sync_channel(
                 and len(dels) / max(total, 1) > MASS_DELETE_FRACTION
                 and not force):
             raise StickError(
-                f"MASS-DELETE GUARD [{ch.name}]: this sync would delete "
+                f"MASS-DELETE GUARD (channel={ch.name}): this sync would delete "
                 f"{len(dels)}/{total} files on the {side}. If that is truly "
                 f"intended, re-run with --force. Nothing was changed."
             )
@@ -1322,6 +1329,222 @@ def _plan_need_bytes(channels: list[Channel], plan: SyncReport,
     return need
 
 
+# ── per-folder directory-entry cap (FAT) ────────────────────────────────────
+# A FAT folder holds at most 65,536 32-byte directory entries, whatever the
+# free space (snag-stick-fat32-dir-entry-limit: a forced sync died with 31 GB
+# free). Sources: Microsoft, "FAT: General Overview of On-Disk Format" v1.02,
+# "Other Notes Relating to FAT Directories": a driver "must not allow a
+# directory [...] to be larger than 65,536 * 32 (2,097,152) bytes"; Linux
+# include/uapi/linux/msdos_fs.h: FAT_MAX_DIR_ENTRIES (65536). A long name costs
+# one entry per 13 UTF-16 characters (msdos_fs.h struct msdos_dir_slot: name0_4,
+# name5_10, name11_12 = 5 + 6 + 2) plus its 8.3 entry. Measured on a real vfat
+# mount in tests/fat32_probe.py.
+FAT_MAX_DIR_ENTRIES = 65536
+_FAT_LFN_CHARS = 13
+_FAT_FS = {"vfat", "msdos", "fat", "fat12", "fat16", "fat32"}
+# File systems whose folders hold millions of our files: no check.
+_NO_CAP_FS = {"ext2", "ext3", "ext4", "btrfs", "xfs", "zfs", "f2fs", "tmpfs",
+              "exfat", "ntfs", "ntfs3", "refs", "apfs", "hfs", "hfsplus",
+              "overlay", "fuseblk"}
+_SHORT_83 = r"[A-Z0-9_~!#$%&'()@^`{}-]"
+
+
+@dataclass(frozen=True)
+class FolderCap:
+    """The stick's file system and its per-folder entry cap (None = none
+    enforced). fs is the name the OS reported, or "unknown"."""
+    fs: str
+    max_entries: Optional[int]
+    how: str = ""
+
+
+def fat_entries_for_name(name: str) -> int:
+    """Directory entries one FAT name costs: 1 for an upper-case 8.3 name,
+    else 1 + ceil(UTF-16 length / 13). Lower-case 8.3 names cost 1 on
+    Windows (NT case flags) and 2 on Linux vfat; we count 2 (conservative)."""
+    if re.fullmatch(f"{_SHORT_83}{{1,8}}(\\.{_SHORT_83}{{1,3}})?", name):
+        return 1
+    units = len(name.encode("utf-16-le")) // 2
+    return 1 + -(-units // _FAT_LFN_CHARS)
+
+
+def _cap_for(fs: str, how: str) -> FolderCap:
+    low = fs.lower()
+    if low in _FAT_FS:
+        return FolderCap(fs, FAT_MAX_DIR_ENTRIES, how)
+    if low in _NO_CAP_FS:
+        return FolderCap(fs, None, how)
+    return FolderCap("unknown", None, f"{how}: {fs!r} is not a file system this check knows")
+
+
+def _linux_fs(path: Path) -> Optional[str]:
+    """fstype of the mount holding path, from /proc/self/mountinfo (the
+    longest mount point that contains it)."""
+    real = os.path.realpath(path)
+    best, fs = "", None
+    with open("/proc/self/mountinfo", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            left, _, right = line.partition(" - ")
+            fields = left.split()
+            if len(fields) < 5 or not right:
+                continue
+            mp = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)),
+                        fields[4])            # \040 = space
+            inside = real == mp or real.startswith(mp.rstrip("/") + "/")
+            if inside and len(mp) >= len(best):
+                best, fs = mp, right.split()[0]
+    return fs
+
+
+def _windows_fs(path: Path) -> Optional[str]:
+    """File system name of the volume holding path: GetVolumePathNameW then
+    GetVolumeInformationW ("FAT32", "FAT", "exFAT", "NTFS", "ReFS")."""
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    root = ctypes.create_unicode_buffer(1024)
+    if not k32.GetVolumePathNameW(str(path), root, len(root)):
+        return None
+    name = ctypes.create_unicode_buffer(64)
+    if not k32.GetVolumeInformationW(root.value, None, 0, None, None, None,
+                                     name, len(name)):
+        return None
+    return name.value
+
+
+def detect_folder_cap(stick: Path) -> FolderCap:
+    """Linux: /proc/self/mountinfo. Windows: GetVolumeInformationW. Anything
+    else, or a read that fails: unknown (the caller warns, never refuses)."""
+    try:
+        if sys.platform.startswith("linux"):
+            fs, how = _linux_fs(stick), "/proc/self/mountinfo"
+        elif sys.platform == "win32":
+            fs, how = _windows_fs(stick), "GetVolumeInformationW"
+        else:
+            return FolderCap("unknown", None, f"no file-system probe on {sys.platform}")
+    except OSError as e:
+        return FolderCap("unknown", None, f"file-system probe failed ({_os_reason(e)})")
+    if not fs:
+        return FolderCap("unknown", None, f"{how} named no file system")
+    return _cap_for(fs, how)
+
+
+def _folder_entries(folder: Path) -> int:
+    """Live entries in a FAT folder now: every name's cost, plus . and ..
+    (every folder but a volume root has them)."""
+    n = 0 if os.path.ismount(folder) else 2
+    with os.scandir(folder) as it:
+        for e in it:
+            n += fat_entries_for_name(e.name)
+    return n
+
+
+def _plan_stick_writes(channels: list[Channel], plan: SyncReport, stick: Path,
+                       host_id: str, facts: bool) -> list[Path]:
+    """Every stick path the apply pass and its commit may write, from the
+    plan: host→stick copies, edit-wins restores, union merges, conflict-loser
+    backups (state/conflicts/), facts, inventory, manifest, passport."""
+    by_name = sorted(channels, key=lambda c: len(c.name), reverse=True)
+
+    def channel_of(entry: str):
+        for ch in by_name:
+            if entry.startswith(ch.name + "/"):
+                return ch, entry[len(ch.name) + 1:]
+        return None, entry
+
+    out = []
+    for entry in plan.to_stick + plan.merged_jsonl:
+        ch, rel = channel_of(entry)
+        if ch:
+            out.append(ch.stick_dir / rel)
+    for line in plan.conflicts:
+        ch, rel = channel_of(line.split(":", 1)[0])
+        if ch is None:
+            continue
+        if "edit-vs-delete" in line:
+            out.append(ch.stick_dir / rel)
+        elif "both edited" in line:   # winner may overwrite; the loser is a NEW name
+            out.append(ch.stick_dir / rel)
+            out.append(_conflicts_dir(ch) / (f"{int(time.time())}-{'0' * 8}-"
+                                             f"{rel.replace('/', '__')}"))
+    if facts:
+        from agentb.stick_facts import FACTS_REL, HISTORY_REL
+        out += [stick / FACTS_REL, stick / HISTORY_REL]
+    out += [stick / "state" / f"inventory-{host_id}.json",
+            stick / "manifest.json", stick / "passport.json"]
+    return out
+
+
+def _folder_cap_check(writes: list[Path], cap: FolderCap) -> None:
+    """Refuse before any write when a stick folder would pass the cap.
+
+    Per folder: entries now + every new name the plan adds there (a new
+    sub-folder's name counts in ITS parent) + the largest .tmp name a write
+    there makes beside its target. Deletes are not subtracted: the apply
+    pass interleaves them with the adds, so the peak can be the full sum."""
+    limit = cap.max_entries
+    if limit is None:
+        return
+    adds: dict[Path, int] = {}
+    new_files: dict[Path, int] = {}
+    tmp: dict[Path, int] = {}
+    seen: set[Path] = set()
+    for p in writes:
+        tmp[p.parent] = max(tmp.get(p.parent, 0),
+                            fat_entries_for_name(p.name + ".tmp"))
+        node = p
+        while node not in seen and not os.path.lexists(node):
+            seen.add(node)
+            adds[node.parent] = adds.get(node.parent, 0) + fat_entries_for_name(node.name)
+            if node == p:
+                new_files[node.parent] = new_files.get(node.parent, 0) + 1
+            if node.parent == node:
+                break
+            node = node.parent
+    for folder in sorted(set(adds) | set(tmp)):
+        try:
+            have = _folder_entries(folder) if folder.is_dir() else 2
+        except OSError as e:
+            raise StickError(
+                f"Cannot count the stick folder {folder} ({_os_reason(e)}: "
+                f"{e.strerror or e}). Nothing was changed.") from e
+        need = have + adds.get(folder, 0) + tmp.get(folder, 0)
+        if need > limit:
+            raise StickError(
+                f"FOLDER FULL (folder={folder}): after this sync it would hold "
+                f"{need:,} directory entries ({have:,} now, "
+                f"+{adds.get(folder, 0):,} for {new_files.get(folder, 0):,} "
+                f"new file(s), +{tmp.get(folder, 0)} for the temp file a copy "
+                f"writes beside it). A {cap.fs} folder holds at most "
+                f"{limit:,}, however much free space the stick has. Nothing "
+                f"was changed, and --force does not override this. To carry "
+                f"it: copy everything off the stick and reformat it as exFAT, "
+                f"or wait for the split-folder layout.")
+
+
+def _fat_full_hint(path: Optional[str], cap: FolderCap, stick: Path) -> str:
+    """After an OS write error on the STICK: say whether the folder is at the
+    FAT cap (a fact from counting, not a guess from the error code). A host
+    path never gets it: the cap is the stick's."""
+    if not path or cap.max_entries is None:
+        return ""
+    p = Path(path)
+    try:
+        root = os.path.realpath(stick)
+        if os.path.commonpath([os.path.realpath(p), root]) != root:
+            return ""
+        have = _folder_entries(p.parent)
+        # a failed rename leaves the .tmp on disk (counted in have): what
+        # did not fit is the target name
+        name = (p.name[:-4] if p.name.endswith(".tmp") and os.path.lexists(p)
+                else p.name)
+    except (OSError, ValueError):     # ValueError: paths on different drives
+        return ""
+    if have + fat_entries_for_name(name) <= cap.max_entries:
+        return ""
+    return (f" That folder holds {have:,} of the {cap.max_entries:,} directory "
+            f"entries a {cap.fs} folder allows: it is full.")
+
+
 def sync(
     data_dir: Path,
     stick: Path,
@@ -1334,8 +1557,12 @@ def sync(
     force: bool = False,
     dry_run: bool = False,
     codec=None,
+    folder_cap: Optional[FolderCap] = None,
 ) -> SyncReport:
     """The courier sync.
+
+    folder_cap: the stick's per-folder entry cap; None = detect it
+    (detect_folder_cap). Tests inject a small one.
 
     Order is the whole design:
       1. verify manifest (torn-generation gate)
@@ -1344,6 +1571,8 @@ def sync(
          moves. A refusal really does mean "nothing was changed"; without
          this, a guard tripping on the second tenant would abandon the first
          tenant's already-written files and tear the generation.
+      2b. per-folder entry cap (FAT): refuse, dry run included, when a stick
+         folder would pass it. --force does not override it.
       3. brain git sync — brain.git is NOT manifest-covered, so its failures
          (push rejected, disk full from pack objects) can't tear the
          generation; running it before the channels also lets the free-space
@@ -1376,7 +1605,12 @@ def sync(
         raise StickError(f"Another sync holds the stick lock ({lock}). "
                          "If that sync is dead, delete the lock file.")
     if not dry_run:
-        lock.write_text(f"{hid} {int(time.time())}\n", encoding="utf-8")
+        try:
+            lock.write_text(f"{hid} {int(time.time())}\n", encoding="utf-8")
+        except OSError as e:     # read-only / write-protected: say what the OS said
+            raise StickError(
+                f"Cannot write to the stick: the OS refused {lock} "
+                f"({_os_reason(e)}: {e.strerror or e}). Nothing was changed.") from e
 
     try:
         tenant_list = discover_tenants(data_dir, tenants)
@@ -1421,6 +1655,14 @@ def sync(
 
         if facts:                        # plan the facts merge dry, like channels
             _facts(plan, dict(manifest_files), dry=True)
+
+        # ── 2b. per-folder entry cap: refuse before the first write ──
+        cap = folder_cap or detect_folder_cap(stick)
+        if cap.fs == "unknown":
+            (plan if dry_run else report).warnings.append(
+                f"stick file system unknown ({cap.how}): the per-folder "
+                "entry check was skipped")
+        _folder_cap_check(_plan_stick_writes(channels, plan, stick, hid, facts), cap)
         if dry_run:
             if brain_repo:
                 _brain(plan, dry=True)
@@ -1443,36 +1685,74 @@ def sync(
                 f"only {free // 1024}KB free. No memory files were changed."
             )
 
-        # ── 5. APPLY PASS ──
-        new_base_all = {}
-        for ch in channels:
-            new_base_all[ch.name] = sync_channel(
-                ch, base_all.get(ch.name, {}), manifest_files, report,
-                codec=codec, force=force,
-            )
-        report.index_cleanup = _index_cleanup(report)
+        gen = manifest.get("generation", 0)
+        # before the apply pass: sync_channel and the facts merge update
+        # manifest_files only after a write lands, so a listed entry gone or
+        # changed afterwards = a listed stick file replaced or removed
+        listed = {k: v.get("sha256") for k, v in manifest_files.items()
+                  if isinstance(v, dict)}
+        committed = False
+        try:
+            # ── 5. APPLY PASS ──
+            new_base_all = {}
+            for ch in channels:
+                new_base_all[ch.name] = sync_channel(
+                    ch, base_all.get(ch.name, {}), manifest_files, report,
+                    codec=codec, force=force,
+                )
+            report.index_cleanup = _index_cleanup(report)
 
-        # facts ride inside the manifest commit like any truth file; the
-        # row-wise ladder merge needs no base inventory (see stick_facts.py)
-        if facts:
-            _facts(report, manifest_files)
+            # facts ride inside the manifest commit like any truth file; the
+            # row-wise ladder merge needs no base inventory (see stick_facts.py)
+            if facts:
+                _facts(report, manifest_files)
 
-        # ── 6. commit: fsync data to media, then inventory, manifest LAST ──
-        if hasattr(os, "sync"):
-            os.sync()
-        _write_json(inv_path, new_base_all)
-        manifest["files"] = manifest_files
-        manifest["generation"] = manifest.get("generation", 0) + 1
-        _write_json(stick / "manifest.json", manifest)
+            # ── 6. commit: fsync data to media, then inventory, manifest LAST ──
+            if hasattr(os, "sync"):
+                os.sync()
+            _write_json(inv_path, new_base_all)
+            manifest["files"] = manifest_files
+            manifest["generation"] = gen + 1
+            _write_json(stick / "manifest.json", manifest)
+            committed = True
 
-        passport = _load_json(stick / "passport.json", {})
-        passport.setdefault("hosts", {})[hid] = {
-            "last_sync": time.time(),
-            "generation": manifest["generation"],
-        }
-        _write_json(stick / "passport.json", passport)
-        if hasattr(os, "sync"):
-            os.sync()
+            passport = _load_json(stick / "passport.json", {})
+            passport.setdefault("hosts", {})[hid] = {
+                "last_sync": time.time(),
+                "generation": manifest["generation"],
+            }
+            _write_json(stick / "passport.json", passport)
+            if hasattr(os, "sync"):
+                os.sync()
+        except (OSError, StickError) as e:
+            # Leg 2 (#7233): a write the OS refused mid-apply (or a readback
+            # check that failed) reaches the human as what went wrong, with
+            # the stick's real state, never a Traceback; "full" only when
+            # counting the folder says so.
+            torn = sum(1 for k, sha in listed.items()
+                       if (manifest_files.get(k) or {}).get("sha256") != sha)
+            new_files = sum(1 for k in manifest_files if k not in listed)
+            if committed:
+                state = (f"The manifest was written (generation {gen + 1}); "
+                         "only the passport last-sync line was not.")
+            elif torn:
+                state = (f"{torn} file(s) the manifest lists had been replaced "
+                         f"or removed on the stick, and the manifest was not "
+                         f"updated (still generation {gen}): the stick is TORN, "
+                         "and the next sync refuses until "
+                         "`mnemo-cortex stick repair`.")
+            else:
+                state = (f"{new_files} new file(s) had reached the stick, none "
+                         "the manifest lists: it still matches its manifest "
+                         f"(generation {gen}); the next sync carries on.")
+            if isinstance(e, OSError):
+                what = (f"the OS refused {e.filename}" if e.filename
+                        else "an OS-level error")
+                why = (f"{what} ({_os_reason(e)}: {e.strerror or e}). "
+                       f"{state}{_fat_full_hint(e.filename, cap, stick)}")
+            else:
+                why = f"{e} {state}"
+            raise StickApplyError(f"SYNC STOPPED PART-WAY: {why}") from e
     finally:
         if not dry_run:
             lock.unlink(missing_ok=True)
