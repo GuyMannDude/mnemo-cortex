@@ -86,7 +86,12 @@ hash for a file that may hold the new one); on a whole stick it is still a
 skip. The crash-and-resume
 matrix now also runs on an encrypted stick, and the fact-history plan entry
 has its own test. Still open: the suite runs the matrix on the test
-machine's own file system; FAT32 was checked by hand on a real image.
+machine's own file system; FAT32 was checked by hand on a real image. And
+one rough edge found in review: on a stick a stopped sync left, when a
+file's host copy cannot be read and its stick copy also stops being
+readable in the instant between planning and the first write, the sync ends
+with a raw operating-system error instead of a plain message. Nothing is
+written, and the next sync resumes as usual.
 
 **Not changed.** `stick repair`, the schema, and the folder layout. A really
 yanked stick also keeps its `state/lock` file. A sync within the hour after
