@@ -371,6 +371,31 @@ def test_an_encrypted_schema_1_stick_moves_as_ciphertext_and_both_hosts_sync(tmp
     assert raw.startswith(ENC_MAGIC) and b"secret" not in raw
 
 
+def test_encrypting_a_schema_1_stick_keeps_it_schema_1_and_the_move_then_runs(tmp_path):
+    """`stick encrypt` run by the new code on a stick still in the flat
+    layout encrypts it IN that layout (no move, no shard folder), and the
+    next sync moves the ciphertext; both hosts then sync through it."""
+    a, b, stick = _world(tmp_path)
+    stickmod.encrypt_stick(stick, PASS, kdf_params=FAST_KDF)
+    m = _manifest(stick)
+    assert m["schema_version"] == 1 and LAYOUT_MIGRATION not in m
+    assert not list((stick / "memories").glob("*/*/??"))       # still flat
+    flat = sorted(_stick_files(stick).values())
+    assert len(flat) == N_MEM + 3 and all(x.startswith(ENC_MAGIC) for x in flat)
+    verify_manifest(stick)
+    for h in (a, b):
+        unlock_stick(stick, h, PASS)
+    rep = _sync(b, stick, "host-b")
+    assert any("moved to the new folder layout" in w for w in rep.warnings)
+    _assert_schema_2(stick)
+    assert sorted(_stick_files(stick).values()) == flat         # same ciphertext, moved
+    assert not _sync(a, stick, "host-a").changed
+    (_mem(a) / _name(77)).write_text('{"secret": "new"}')
+    _sync(a, stick, "host-a")
+    assert _sync(b, stick, "host-b").to_host == ["memories/cc/memory/" + _name(77)]
+    assert _host_files(a) == _host_files(b)
+
+
 def test_a_dry_run_on_a_schema_1_stick_says_the_move_is_coming_and_writes_nothing(tmp_path):
     """(d)"""
     a, b, stick = _world(tmp_path)

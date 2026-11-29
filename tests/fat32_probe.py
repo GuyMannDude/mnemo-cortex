@@ -13,15 +13,16 @@ What it measures, each in its own folder on the volume:
      until the OS refuses;
   C. a real `sync` (no injected cap: the file system is detected) onto a
      stick at <mount>/lab/cortex, one level deeper than `stick watch` looks,
-     so a live watcher never finds it: B's count of memories must sync, one
-     more must be refused before any write (tree hash and generation equal).
+     so a live watcher never finds it: B's count + 1 memories (one more than
+     a single folder holds) must sync, because the stick spreads them over
+     shard folders. Every file is checked by hash in its shard, nothing is
+     left loose, and no shard folder comes near the cap.
 
 Prints one JSON object. Exit 0 = every expectation held.
 """
 from __future__ import annotations
 
 import errno
-import hashlib
 import json
 import os
 import sys
@@ -48,52 +49,43 @@ def fill(folder: Path, via_tmp: bool) -> dict:
         n += 1
 
 
-def tree_hash(root: Path) -> str:
-    h = hashlib.sha256()
-    for p in sorted(root.rglob("*")):
-        h.update(p.relative_to(root).as_posix().encode() + b"\0")
-        if p.is_file():
-            h.update(p.read_bytes())
-    return h.hexdigest()
-
-
 def main(mount: Path, scratch: Path) -> int:
-    from agentb.stick import StickError, detect_folder_cap, init_stick, sync
+    from agentb.stick import (STICK_SCHEMA_VERSION, _folder_entries,
+                              detect_folder_cap, init_stick, sha256_file,
+                              shard_of, sync, verify_manifest)
 
     out: dict = {"mount": str(mount), "detected": repr(detect_folder_cap(mount))}
     out["A_plain_create"] = fill(mount / "probe-a", via_tmp=False)
     out["B_tmp_then_replace"] = fill(mount / "probe-b", via_tmp=True)
-    fits = out["B_tmp_then_replace"]["files"]
+    n = out["B_tmp_then_replace"]["files"] + 1  # one more than a folder holds
 
     host = scratch / "host"
     mem = host / "agents" / "cc" / "memory"
     mem.mkdir(parents=True)
-    for i in range(fits):
+    for i in range(n):
         (mem / f"{i:016x}.json").write_text(json.dumps({"id": f"{i:016x}"}))
     (mount / "lab").mkdir()
     stick = init_stick(mount / "lab")
-    kw = dict(host_id="probe-host", tenants=["cc"], pad=False, facts=False)
-    rep = sync(host, stick, **kw)
-    gen = json.loads((stick / "manifest.json").read_text())["generation"]
-    out["C_sync_at_fit"] = {"memories": fits, "to_stick": len(rep.to_stick),
-                            "generation": gen}
+    rep = sync(host, stick, host_id="probe-host", tenants=["cc"],
+               pad=False, facts=False)
+    verify_manifest(stick)
+    m = json.loads((stick / "manifest.json").read_text())
+    smem = stick / "memories" / "cc" / "memory"
+    shards = [d for d in smem.iterdir() if d.is_dir()]
+    out["C_sync_fits_plus_one"] = {
+        "memories": n, "to_stick": len(rep.to_stick),
+        "schema": m["schema_version"], "generation": m["generation"],
+        "hashes_match": all(
+            sha256_file(p) == sha256_file(smem / shard_of(p.name) / p.name)
+            for p in mem.iterdir()),
+        "loose_left": sum(1 for p in smem.iterdir() if p.is_file()),
+        "shard_folders": len(shards),
+        "max_shard_entries": max(_folder_entries(d) for d in shards)}
 
-    (mem / f"{fits:016x}.json").write_text(json.dumps({"id": "one-more"}))
-    before = tree_hash(stick)
-    try:
-        sync(host, stick, **kw)
-        out["C_sync_one_more"] = {"refused": False}
-    except StickError as e:
-        out["C_sync_one_more"] = {"refused": True, "error": str(e)}
-    out["C_sync_one_more"]["tree_unchanged"] = tree_hash(stick) == before
-    out["C_sync_one_more"]["generation"] = json.loads(
-        (stick / "manifest.json").read_text())["generation"]
-
-    ok = (out["C_sync_at_fit"]["to_stick"] == fits
-          and out["C_sync_one_more"]["refused"]
-          and "FOLDER FULL" in out["C_sync_one_more"].get("error", "")
-          and out["C_sync_one_more"]["tree_unchanged"]
-          and out["C_sync_one_more"]["generation"] == gen)
+    c = out["C_sync_fits_plus_one"]
+    ok = (c["to_stick"] == n and c["schema"] == STICK_SCHEMA_VERSION == 2
+          and c["hashes_match"] and c["loose_left"] == 0
+          and c["max_shard_entries"] < out["B_tmp_then_replace"]["files"] // 4)
     out["ok"] = ok
     print(json.dumps(out, indent=1))
     return 0 if ok else 1
