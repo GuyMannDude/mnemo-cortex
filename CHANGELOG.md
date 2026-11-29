@@ -3,8 +3,10 @@
 ## Unreleased — default model off the retired gemini-2.5-flash; classify and expansion on a small model; a cut reply is a miss (2026-11-28)
 
 **Upgrading? Read this first.** OpenRouter retires `google/gemini-2.5-flash`
-on 2026-12-01, and Google's own Gemini API shuts `gemini-2.5-flash` down the
-same day. If your config names it, change that `model:` line to
+on 2026-12-01. Google's own Gemini API retires `gemini-2.5-flash` the same
+day and, by its deprecations page, answers those calls with
+`gemini-3.5-flash-lite` from then on: a Google-direct config keeps working,
+on a smaller model. If your config names it, change that `model:` line to
 `google/gemini-3.8-flash` (OpenRouter) or `gemini-3.8-flash` (Google) and
 restart. Re-running `robot-install.sh` prints that same line for a kept
 config; it never rewrites a model you chose. Price: 3.8-flash is $0.825 /
@@ -50,6 +52,17 @@ write: the classify call asked for 8 tokens and got `"current"` or `""`
 - Expansion (`agentb/server.py`): a reply cut at `max_tokens`, or an empty
   one, is a miss: no variants, nothing cached, the search runs on the
   original query.
+
+**Known gaps (review).** A server that is upgraded but whose installer is
+never re-run prints no retired-model notice; a startup warning would reach
+it and is not built. The session-summary and Pocket `/chat` calls still run
+on the main model with small caps (300 and 700 tokens) and do not check
+`truncated`, so a reasoning model can hand them a cut reply. `/health`
+reports the main reasoning chain only, not the classify model's. No test yet
+pins that `/writeback`, the reclassify pass and `migrate reclassify` use the
+classify model (`/writeback` was checked by hand: OpenRouter primary sends
+`google/gemini-3.5-flash-lite`; an Ollama primary with an OpenRouter fallback
+stays on Ollama), nor the `${NAME}` form of `classification.api_key`.
 ## Unreleased — the stick refuses before any write when a FAT folder would overflow; a write the OS refuses mid-apply is a plain error, not a Traceback (2026-11-28)
 
 **Problem.** A FAT folder holds at most 65,536 directory entries, however

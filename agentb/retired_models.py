@@ -12,7 +12,8 @@ from __future__ import annotations
 # id -> (who retires it and when, the reasoning replacement to name)
 RETIRED_MODELS: dict[str, tuple[str, str]] = {
     "google/gemini-2.5-flash": ("OpenRouter retires it on 2026-12-01", "google/gemini-3.8-flash"),
-    "gemini-2.5-flash": ("Google's Gemini API shuts it down on 2026-12-01", "gemini-3.8-flash"),
+    "gemini-2.5-flash": ("Google's Gemini API retires it on 2026-12-01 and answers its calls with "
+                         "gemini-3.5-flash-lite, a smaller model", "gemini-3.8-flash"),
 }
 
 
