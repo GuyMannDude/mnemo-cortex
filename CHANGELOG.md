@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased — the boot's lane-freshness line prints the commit's local date, not UTC (2026-11-28)
+
+**Problem.** `agent_startup` prints "Today" in local time, but the LANE
+FRESHNESS / LANE FILE IS BEHIND line printed the lane file's last commit
+date with `toISOString()`, which is UTC. West of Greenwich an evening commit
+read as tomorrow's date; east of it an early-morning commit read as
+yesterday's.
+
+**Fix (`integrations/mcp-bridge/server.js`).** `localDateOnly()` takes an
+optional `Date`, and the freshness line formats the commit time with it. The
+age arithmetic is unchanged. A bridge change takes effect when the client
+restarts its MCP server.
+
 ## Unreleased — the stick watcher lets go of its lock files between passes; the guarded re-read never reads a stat error as absent (2026-11-27)
 
 **Problem.** `mnemo stick watch` runs for days and takes host record locks
