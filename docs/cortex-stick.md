@@ -225,8 +225,17 @@ The move is safe to interrupt. Pull the stick out half-way and every file
 is whole, in its old folder or its new one, and the sync says:
 "LAYOUT MOVE STOPPED PART-WAY ... No memory was lost". The next real sync
 finishes the move. `stick status` and `sync --dry-run`
-change nothing: they plan the old layout and say the move is coming.
-`stick repair` refuses a half-moved stick and asks for a real sync.
+change nothing: on a stick that has not started to move, they plan the old
+layout and say the move is coming; on a half-moved stick they refuse and
+ask for a real sync. `stick repair` and `stick encrypt` refuse a half-moved
+stick the same way, and write nothing.
+
+If the move finds the same file in its old folder and its new one, it
+stops and says "LAYOUT MOVE STOPPED: <file> is on the stick twice". A move
+that was cut short can leave one file listed twice. Nothing was deleted.
+Follow the message: check the stick (Windows: `chkdsk /f`; Linux:
+`fsck.vfat` or `fsck.exfat`), compare the two copies, delete the one in the
+old folder, then run the sync again.
 
 `N` counts what *that* run moved. After an interrupted move, the run that
 finishes reports only the files it moved, not the total. Example: a move
@@ -249,6 +258,15 @@ nothing, with:
 the old version: `stick status` prints SYNC REFUSED but still exits 0, so
 a script that checks only the exit code reads it as fine. Update
 mnemo-cortex on every machine, then plug the stick in.
+
+One old command does not check: `stick encrypt`. Run on an older Mnemo
+against a plaintext stick that has moved, it encrypts the files, marks the
+stick as mid-encryption, and only then refuses. Nothing is lost, but no
+host can sync the stick until the encryption finishes. The way out: on an
+UPDATED host, run `mnemo-cortex stick encrypt` again with the SAME
+passphrase. It finishes the job, and every host can then unlock and sync.
+An already encrypted stick is safe: the old `stick encrypt` refuses it as
+"already encrypted" before it writes anything.
 
 **Folders that are not split, and why none of them can fill:**
 
