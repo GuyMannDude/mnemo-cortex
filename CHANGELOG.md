@@ -28,7 +28,7 @@ writing, but the stick could not carry that agent any further.
   schema is newer than this host's Cortex Stick tool". Update every host
   before the stick visits it. (An old `stick status` prints SYNC REFUSED but
   exits 0.) One old command does not check: an old `stick encrypt` on a
-  moved PLAINTEXT stick encrypts its files, leaves it mid-encryption, and
+  fully moved PLAINTEXT stick encrypts its files, leaves it mid-encryption, and
   then refuses. Nothing is lost; on an updated host, run `stick encrypt`
   again with the same passphrase and it finishes. An encrypted stick is not
   affected: the old command refuses it as "already encrypted" first.

@@ -260,7 +260,7 @@ a script that checks only the exit code reads it as fine. Update
 mnemo-cortex on every machine, then plug the stick in.
 
 One old command does not check: `stick encrypt`. Run on an older Mnemo
-against a plaintext stick that has moved, it encrypts the files, marks the
+against a plaintext stick whose move has FINISHED, it encrypts the files, marks the
 stick as mid-encryption, and only then refuses. Nothing is lost, but no
 host can sync the stick until the encryption finishes. The way out: on an
 UPDATED host, run `mnemo-cortex stick encrypt` again with the SAME
