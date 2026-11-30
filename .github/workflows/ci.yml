@@ -81,6 +81,11 @@ jobs:
         run: >-
           pytest tests/test_stick_crash_resume.py tests/test_stick_plan_marker.py
           -v --timeout=180 --timeout-method=thread
+      # The schema-2 move is os.replace on a FAT/exFAT stick, and a stick
+      # may first move on a Windows host (#7384 C3).
+      - name: Run stick shards tests
+        if: success() || failure()
+        run: pytest tests/test_stick_shards.py -v --timeout=180 --timeout-method=thread
       # A closed server holds no lock-file handle, so its tenant dir can move
       # (snag-mnemo-record-lock-handle-blocks-data-dir-move-windows). The one
       # deselected test fails on Windows for an older reason
