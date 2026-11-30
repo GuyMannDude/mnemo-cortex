@@ -76,9 +76,10 @@ def _to_schema_1(stick: Path) -> None:
     (stick / "passport.json").write_text(json.dumps(pp, indent=1, sort_keys=True) + "\n")
 
 
-def _world(root: Path, enc: bool = False) -> tuple[Path, Path, Path]:
-    """Hosts A and B in agreement through a SCHEMA-1 stick: 40 memories, 3
-    trajectories, a fact."""
+def _world(root: Path, enc: bool = False,
+           flat: bool = True) -> tuple[Path, Path, Path]:
+    """Hosts A and B in agreement through a SCHEMA-1 stick (or, flat=False,
+    the schema-2 stick it was born as): 40 memories, 3 trajectories, a fact."""
     a, b, mount = root / "a", root / "b", root / "usb"
     for p in (a, b, mount):
         p.mkdir(parents=True)
@@ -98,8 +99,9 @@ def _world(root: Path, enc: bool = False) -> tuple[Path, Path, Path]:
         confidence="high_probability", evidence_source="test")
     for h, hid in ((a, "host-a"), (b, "host-b"), (a, "host-a")):
         _sync(h, stick, hid)
-    _to_schema_1(stick)
-    verify_manifest(stick)                     # a whole schema-1 stick
+    if flat:
+        _to_schema_1(stick)
+    verify_manifest(stick)                     # a whole stick
     return a, b, stick
 
 
@@ -561,3 +563,212 @@ def test_a_facts_file_unreadable_before_the_marker_refuses_by_name(tmp_path, mon
     assert {k: v for k, v in _tree(stick).items() if k != FACTS_REL} == before
     assert not (stick / "state" / "lock").exists()
     assert _sync(a, stick, "host-a").facts_to_stick
+
+
+# ── ORDER C (#7384) ──
+
+def _passport(stick: Path) -> dict:
+    return json.loads((stick / "passport.json").read_text())
+
+
+def _flat_to_sharded(k: str) -> str:
+    """The schema-2 key for a schema-1 key, worked out here (not by stick.py)."""
+    parts = k.split("/")
+    if (len(parts) == 4 and parts[0] == "memories"
+            and parts[2] in ("memory", "trajectories")):
+        return "/".join(parts[:3] + [shard_of(parts[3]), parts[3]])
+    return k
+
+
+def test_c1_encrypt_refuses_a_stick_whose_move_stopped_and_writes_nothing(tmp_path, monkeypatch):
+    """F2: a plaintext stick stopped mid-move, then `stick encrypt`, must
+    refuse before its first write (else: files rewritten, passport
+    'migrating', and no command gets out). Then sync finishes the move,
+    encrypt runs, and both hosts sync."""
+    a, b, stick = _world(tmp_path)
+    _inject(monkeypatch, "mid_moves")
+    with pytest.raises(StickApplyError, match="LAYOUT MOVE STOPPED"):
+        _sync(b, stick, "host-b")
+    monkeypatch.undo()
+    assert _manifest(stick).get(LAYOUT_MIGRATION)
+    before = _tree(stick)
+    with pytest.raises(StickError, match="was interrupted"):
+        stickmod.encrypt_stick(stick, PASS, kdf_params=FAST_KDF)
+    assert _tree(stick) == before                    # byte for byte
+    assert "enc" not in _passport(stick)
+
+    _sync(b, stick, "host-b")                        # finishes the move
+    _assert_schema_2(stick)
+    stickmod.encrypt_stick(stick, PASS, kdf_params=FAST_KDF)
+    assert _passport(stick)["enc"]["state"] == "ready"
+    assert all(x.startswith(ENC_MAGIC) for x in _stick_files(stick).values())
+    for h in (a, b):
+        unlock_stick(stick, h, PASS)
+    for h, hid in ((a, "host-a"), (b, "host-b"), (a, "host-a")):
+        _sync(h, stick, hid)
+    _assert_schema_2(stick)
+    assert _host_files(a) == _host_files(b) and len(_host_files(a)) == N_MEM + 3
+
+
+@pytest.mark.parametrize("flag", [False, True], ids=["no_flag", "with_move_flag"])
+def test_c1_encrypt_refuses_a_newer_schema_and_writes_nothing(tmp_path, flag):
+    a, b, stick = _world(tmp_path, flat=False)
+    m = _manifest(stick)
+    m["schema_version"] = stickmod.STICK_SCHEMA_VERSION + 1
+    if flag:
+        m[LAYOUT_MIGRATION] = True
+    (stick / "manifest.json").write_text(json.dumps(m))
+    before = _tree(stick)
+    with pytest.raises(StickError, match="schema is newer"):
+        stickmod.encrypt_stick(stick, PASS, kdf_params=FAST_KDF)
+    assert _tree(stick) == before
+    assert "enc" not in _passport(stick)
+
+
+@pytest.mark.parametrize("how", ["born_schema_2", "moved"])
+def test_c1_encrypt_works_on_a_schema_2_stick_and_both_hosts_sync(tmp_path, how):
+    a, b, stick = _world(tmp_path, flat=(how == "moved"))
+    if how == "moved":
+        rep = _sync(b, stick, "host-b")
+        assert any("moved to the new folder layout" in w for w in rep.warnings)
+        _sync(a, stick, "host-a")
+    _assert_schema_2(stick)
+    plain = _host_files(a)
+    stickmod.encrypt_stick(stick, PASS, kdf_params=FAST_KDF)
+    assert _passport(stick)["enc"]["state"] == "ready"
+    assert all(x.startswith(ENC_MAGIC) for x in _stick_files(stick).values())
+    for h in (a, b):
+        unlock_stick(stick, h, PASS)
+    for h, hid in ((b, "host-b"), (a, "host-a"), (b, "host-b")):
+        _sync(h, stick, hid)
+    (_mem(a) / _name(77)).write_text('{"secret": "new"}')
+    _sync(a, stick, "host-a")
+    assert _sync(b, stick, "host-b").to_host == ["memories/cc/memory/" + _name(77)]
+    _assert_schema_2(stick)
+    assert _host_files(a) == _host_files(b)
+    assert {k: v for k, v in _host_files(a).items() if _name(77) not in k} == plain
+
+
+def test_c1_an_interrupted_encrypt_on_a_schema_1_stick_has_a_way_out(tmp_path, monkeypatch):
+    """A schema-1 stick left 'migrating' by an interrupted encrypt meets an
+    updated host. Sync refuses and writes nothing; `stick encrypt` again,
+    same passphrase, finishes; the next sync moves the ciphertext; both
+    hosts sync."""
+    a, b, stick = _world(tmp_path)
+    real, n = stickmod.atomic_write_bytes, [0]
+
+    def write(p, data, *x, **kw):
+        n[0] += 1
+        if n[0] == 10:
+            raise OSError(errno.EIO, "injected yank", str(p))
+        return real(p, data, *x, **kw)
+    monkeypatch.setattr(stickmod, "atomic_write_bytes", write)
+    with pytest.raises(OSError, match="injected yank"):
+        stickmod.encrypt_stick(stick, PASS, kdf_params=FAST_KDF)
+    monkeypatch.undo()
+    assert _passport(stick)["enc"]["state"] == "migrating"
+    assert _manifest(stick)["schema_version"] == 1
+
+    for h in (a, b):
+        unlock_stick(stick, h, PASS)
+    before = _tree(stick)
+    with pytest.raises(StickError, match="run `mnemo-cortex stick encrypt` again"):
+        _sync(b, stick, "host-b")                      # the refusal names the way out
+    assert _tree(stick) == before
+
+    stickmod.encrypt_stick(stick, PASS, kdf_params=FAST_KDF)   # the way out
+    assert _passport(stick)["enc"]["state"] == "ready"
+    assert _manifest(stick)["schema_version"] == 1
+    rep = _sync(b, stick, "host-b")
+    assert any("moved to the new folder layout" in w for w in rep.warnings)
+    _assert_schema_2(stick)
+    assert all(x.startswith(ENC_MAGIC) for x in _stick_files(stick).values())
+    for h, hid in ((a, "host-a"), (b, "host-b"), (a, "host-a")):
+        _sync(h, stick, hid)
+    assert _host_files(a) == _host_files(b) and len(_host_files(a)) == N_MEM + 3
+
+
+def test_c4_m14_a_newer_stick_with_a_move_flag_is_refused_not_moved(tmp_path):
+    """A newer tool's stick carrying the move flag (its own move in
+    progress) must be refused 'newer', never 'moved' down to schema 2."""
+    a, b, stick = _world(tmp_path)                     # flat files on it
+    m = _manifest(stick)
+    m["schema_version"] = 3
+    m[LAYOUT_MIGRATION] = True
+    (stick / "manifest.json").write_text(json.dumps(m))
+    before = _tree(stick)
+    with pytest.raises(StickError, match="schema is newer"):
+        _sync(b, stick, "host-b")
+    assert _tree(stick) == before                      # schema 3, flag, flat
+    assert not stickmod.layout_migration_pending(stick)
+
+
+def test_c4_m10_sharded_key_of_a_sharded_key_is_itself():
+    for k in ("memories/cc/memory/ab/" + _name(1),
+              "memories/cc/trajectories/0f/deploy.jsonl"):
+        assert stickmod._sharded_key(k) == k
+    flat = "memories/cc/memory/" + _name(1)
+    assert stickmod._sharded_key(flat) == _flat_to_sharded(flat) != flat
+
+
+def test_c4_m09_a_key_under_another_sub_folder_is_unchanged():
+    for k in ("memories/cc/notes/" + _name(1), "memories/cc/other/x.jsonl"):
+        assert stickmod._sharded_key(k) == k
+
+
+def test_c4_m10_a_move_stopped_before_its_last_manifest_write_reruns_its_keys_exactly(
+        tmp_path, monkeypatch):
+    """A stopped sync's plan marker on a schema-1 stick; the move stops
+    AFTER the marker rewrite and BEFORE the final manifest write; the rerun
+    must leave marker and manifest keys exactly sharded once."""
+    a, b, stick = _world(tmp_path)
+    for i in range(3):
+        (_mem(a) / _name(i)).write_text(json.dumps({"id": i, "v": 2}))
+    stickmod.migrate_layout(stick)
+    real, calls = stickmod._transfer, []
+
+    def transfer(src, dst, *x, **kw):
+        calls.append(dst)
+        if len(calls) == 2:
+            raise PermissionError(13, "Permission denied", str(dst) + ".tmp")
+        return real(src, dst, *x, **kw)
+    monkeypatch.setattr(stickmod, "_transfer", transfer)
+    with pytest.raises(StickApplyError, match="1 of 3 planned"):
+        _sync(a, stick, "host-a")
+    monkeypatch.undo()
+    _to_schema_1(stick)
+    marker = next((stick / "state").glob("apply-*.json"))
+    flat_marker = set(json.loads(marker.read_text())["files"])
+    flat_manifest = set(_manifest(stick)["files"])
+    assert any(k.startswith("memories/") for k in flat_marker)
+
+    _inject(monkeypatch, "after_the_passport")
+    with pytest.raises(StickApplyError, match="LAYOUT MOVE STOPPED"):
+        _sync(a, stick, "host-a")
+    monkeypatch.undo()
+    assert set(json.loads(marker.read_text())["files"]) == {
+        _flat_to_sharded(k) for k in flat_marker}      # step 3 landed
+
+    stickmod.migrate_layout(stick)                     # the rerun
+    assert set(json.loads(marker.read_text())["files"]) == {
+        _flat_to_sharded(k) for k in flat_marker}
+    assert set(_manifest(stick)["files"]) == {_flat_to_sharded(k) for k in flat_manifest}
+    _assert_schema_2(stick)
+    rep = _sync(a, stick, "host-a")
+    assert any("resuming" in w for w in rep.warnings)
+    assert not list((stick / "state").glob("apply-*.json"))
+    _sync(b, stick, "host-b")
+    for i in range(3):
+        assert json.loads((_mem(b) / _name(i)).read_text())["v"] == 2
+
+
+def test_c4_m12_a_directory_named_like_a_memory_file_stays_where_it_is(tmp_path):
+    a, b, stick = _world(tmp_path)
+    odd = stick / "memories" / "cc" / "memory" / ("f" * 16 + ".json")
+    odd.mkdir()
+    (odd / "inside.txt").write_text("keep me")
+    _sync(b, stick, "host-b")
+    m = _manifest(stick)
+    assert m["schema_version"] == 2 and LAYOUT_MIGRATION not in m
+    assert odd.is_dir() and (odd / "inside.txt").read_text() == "keep me"
+    assert not (odd.parent / shard_of(odd.name) / odd.name).exists()

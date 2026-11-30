@@ -708,6 +708,19 @@ def encrypt_stick(stick: Path, passphrase: str,
     enc = passport.get("enc")
     if enc and enc.get("state") == "ready":
         raise StickError("Stick is already encrypted.")
+    # Refuse BEFORE the first write: the commit below runs repair_manifest,
+    # which refuses a newer schema and an interrupted layout move, so
+    # starting here would rewrite files and leave the passport 'migrating'
+    # with no command able to finish (#7384 F2).
+    manifest = _load_json(stick / "manifest.json", None)
+    if manifest is None:
+        raise StickError(f"No manifest.json at {stick} — not a Cortex Stick.")
+    if manifest.get("schema_version", 0) > STICK_SCHEMA_VERSION:
+        raise StickError(
+            "Stick schema is newer than this host's Cortex Stick tool — "
+            "update mnemo-cortex on this machine before encrypting."
+        )
+    _refuse_mid_migration(manifest)
     resuming = bool(enc)
     if resuming:                               # resume an interrupted run
         key = _derive_key(passphrase, enc["kdf"])
