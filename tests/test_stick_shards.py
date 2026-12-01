@@ -459,6 +459,7 @@ def test_a_file_on_the_stick_twice_stops_the_move_by_name_and_deletes_nothing(tm
         _sync(b, stick, "host-b")
     assert not isinstance(ei.value, StickApplyError)
     assert "Nothing was deleted" in str(ei.value)
+    assert str(ei.value).endswith("then run the sync again.")   # sync's next step
     assert src.is_file() and dup.is_file()
     assert not (stick / "state" / "lock").exists()
     src.unlink()                          # what the message tells the human to do
@@ -867,11 +868,16 @@ def test_d_f4_a_file_on_the_stick_twice_stops_encrypts_move_and_deletes_nothing(
     twin.parent.mkdir(exist_ok=True)
     shutil.copy2(src, twin)
     before = _tree(stick)
-    with pytest.raises(StickError, match=f"{src.name} is on the stick twice"):
+    with pytest.raises(StickError, match=f"{src.name} is on the stick twice") as ei:
         stickmod.encrypt_stick(stick, PASS, kdf_params=FAST_KDF)
+    msg = str(ei.value)                              # sync refuses this stick:
+    assert msg.endswith("then run the same `mnemo-cortex stick encrypt` again, "
+                        "with the same passphrase.") and "sync" not in msg
+    assert "Nothing was deleted" in msg and "chkdsk" in msg
+    assert isinstance(ei.value.__cause__, StickError)
     assert _tree(stick) == before                    # nothing moved or deleted
     assert _passport(stick)["enc"]["state"] == "migrating"
-    twin.unlink()                                    # the person removes the copy
+    src.unlink()                                     # what the message says to do
     stickmod.encrypt_stick(stick, PASS, kdf_params=FAST_KDF)
     _finish_and_sync(a, b, stick, plain)
 

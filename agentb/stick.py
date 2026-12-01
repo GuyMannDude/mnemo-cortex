@@ -743,6 +743,18 @@ def encrypt_stick(stick: Path, passphrase: str,
     if resuming and manifest.get(LAYOUT_MIGRATION):
         try:
             migrate_layout(stick)
+        except StickError as e:
+            # migrate_layout's stops end with sync's next step; sync refuses
+            # this stick while it is mid-encryption, so name encrypt instead.
+            msg, sync_step = str(e), "then run the sync again."
+            encrypt_step = ("run the same `mnemo-cortex stick encrypt` again, "
+                            "with the same passphrase.")
+            if msg.endswith(sync_step):
+                msg = msg[:-len(sync_step)] + "then " + encrypt_step
+            else:
+                msg += (" This stick is mid-encryption, so instead of a "
+                        "sync, " + encrypt_step)
+            raise StickError(msg) from e
         except OSError as e:
             raise StickError(
                 f"LAYOUT MOVE STOPPED PART-WAY: the OS refused "

@@ -237,9 +237,10 @@ stops and says "LAYOUT MOVE STOPPED: <file> is on the stick twice". A move
 that was cut short can leave one file listed twice. Nothing was deleted.
 Follow the message: check the stick (Windows: `chkdsk /f`; Linux:
 `fsck.vfat` or `fsck.exfat`), compare the two copies, delete the one in the
-old folder, then run the sync again. (On a stick that is mid-encryption,
-where sync refuses, run `mnemo-cortex stick encrypt` again with the same
-passphrase instead: it finishes the move and the encryption.)
+old folder, then run the sync again. On a stick that is mid-encryption
+(sync refuses it), the move runs inside `stick encrypt`, and the message
+ends instead with: run the same `mnemo-cortex stick encrypt` again, with
+the same passphrase. That finishes the move and the encryption.
 
 `N` counts what *that* run moved. After an interrupted move, the run that
 finishes reports only the files it moved, not the total. Example: a move
