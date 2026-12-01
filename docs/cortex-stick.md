@@ -227,15 +227,19 @@ is whole, in its old folder or its new one, and the sync says:
 finishes the move. `stick status` and `sync --dry-run`
 change nothing: on a stick that has not started to move, they plan the old
 layout and say the move is coming; on a half-moved stick they refuse and
-ask for a real sync. `stick repair` and `stick encrypt` refuse a half-moved
-stick the same way, and write nothing.
+ask for a real sync. `stick repair` and a FRESH `stick encrypt` refuse a
+half-moved stick the same way, and write nothing. An encrypt that is
+RESUMING (the stick is already mid-encryption, same passphrase) finishes
+the move first, then the encryption; see below.
 
 If the move finds the same file in its old folder and its new one, it
 stops and says "LAYOUT MOVE STOPPED: <file> is on the stick twice". A move
 that was cut short can leave one file listed twice. Nothing was deleted.
 Follow the message: check the stick (Windows: `chkdsk /f`; Linux:
 `fsck.vfat` or `fsck.exfat`), compare the two copies, delete the one in the
-old folder, then run the sync again.
+old folder, then run the sync again. (On a stick that is mid-encryption,
+where sync refuses, run `mnemo-cortex stick encrypt` again with the same
+passphrase instead: it finishes the move and the encryption.)
 
 `N` counts what *that* run moved. After an interrupted move, the run that
 finishes reports only the files it moved, not the total. Example: a move
@@ -260,11 +264,15 @@ a script that checks only the exit code reads it as fine. Update
 mnemo-cortex on every machine, then plug the stick in.
 
 One old command does not check: `stick encrypt`. Run on an older Mnemo
-against a plaintext stick whose move has FINISHED, it encrypts the files, marks the
-stick as mid-encryption, and only then refuses. Nothing is lost, but no
-host can sync the stick until the encryption finishes. The way out: on an
-UPDATED host, run `mnemo-cortex stick encrypt` again with the SAME
-passphrase. It finishes the job, and every host can then unlock and sync.
+against a plaintext stick that has moved or started to move, it encrypts
+the files, marks the stick as mid-encryption, and only then refuses.
+Nothing is lost, but no host can sync the stick until the encryption
+finishes. The way out is the same whether the move finished or stopped
+part-way: on an UPDATED host, run `mnemo-cortex stick encrypt` again with
+the SAME passphrase. It finishes the move if one was left half done, then
+the encryption, and every host can then unlock and sync. A wrong
+passphrase is refused before any file moves. If that move is cut short
+again, the same command run again finishes it.
 An already encrypted stick is safe: the old `stick encrypt` refuses it as
 "already encrypted" before it writes anything.
 

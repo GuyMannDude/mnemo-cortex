@@ -705,9 +705,6 @@ def encrypt_stick(stick: Path, passphrase: str,
     passport = _load_json(stick / "passport.json", None)
     if passport is None:
         raise StickError(f"No passport.json at {stick} — not a Cortex Stick.")
-    enc = passport.get("enc")
-    if enc and enc.get("state") == "ready":
-        raise StickError("Stick is already encrypted.")
     # Refuse BEFORE the first write: the commit below runs repair_manifest,
     # which refuses a newer schema and an interrupted layout move, so
     # starting here would rewrite files and leave the passport 'migrating'
@@ -720,7 +717,9 @@ def encrypt_stick(stick: Path, passphrase: str,
             "Stick schema is newer than this host's Cortex Stick tool — "
             "update mnemo-cortex on this machine before encrypting."
         )
-    _refuse_mid_migration(manifest)
+    enc = passport.get("enc")
+    if enc and enc.get("state") == "ready":
+        raise StickError("Stick is already encrypted.")
     resuming = bool(enc)
     if resuming:                               # resume an interrupted run
         key = _derive_key(passphrase, enc["kdf"])
@@ -729,12 +728,29 @@ def encrypt_stick(stick: Path, passphrase: str,
                 "Wrong passphrase for the interrupted migration on this "
                 "stick — use the one the migration started with.")
     else:
+        # A fresh encrypt never starts or finishes a layout move: sync does.
+        _refuse_mid_migration(manifest)
         enc, key = make_enc_block(passphrase, kdf_params)
         enc["state"] = "migrating"
     # Codec BEFORE the passport write: a host without 'cryptography' must
     # refuse here, not strand the stick in 'migrating' (which locks out
     # syncs on BOTH machines until someone finishes the job).
     codec = SivCodec(key)
+    # A resumed encrypt finishes an interrupted layout move first (#7386
+    # F4: an older host's encrypt on a half-moved stick left it 'migrating'
+    # mid-move, which sync and repair both refuse, so this is the one way
+    # out). No sync can run meanwhile: a 'migrating' stick refuses them all.
+    if resuming and manifest.get(LAYOUT_MIGRATION):
+        try:
+            migrate_layout(stick)
+        except OSError as e:
+            raise StickError(
+                f"LAYOUT MOVE STOPPED PART-WAY: the OS refused "
+                f"{e.filename or 'a stick file'} ({_os_reason(e)}: "
+                f"{e.strerror or e}). No memory was lost: every file is in "
+                f"its old folder or its new one. Run the same `mnemo-cortex "
+                f"stick encrypt` again, with the same passphrase, to finish "
+                f"the move and the encryption.") from e
     if not resuming:
         passport["enc"] = enc
         _write_json(stick / "passport.json", passport)

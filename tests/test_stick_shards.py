@@ -772,3 +772,116 @@ def test_c4_m12_a_directory_named_like_a_memory_file_stays_where_it_is(tmp_path)
     assert m["schema_version"] == 2 and LAYOUT_MIGRATION not in m
     assert odd.is_dir() and (odd / "inside.txt").read_text() == "keep me"
     assert not (odd.parent / shard_of(odd.name) / odd.name).exists()
+
+
+# ── ORDER D (#7386): F4, a resumed encrypt finishes a half-done move ──
+
+def _f4(tmp_path, monkeypatch):
+    """F4's stick: a plaintext move stopped part-way, then an OLDER host's
+    `stick encrypt` (no layout check before its first write; its commit
+    refuses the schema-2 manifest). Mimicked with this module: the
+    layout refusal skipped and repair_manifest refusing 'newer'. Leaves
+    files rewritten as ciphertext, passport 'migrating', the move flag set."""
+    a, b, stick = _world(tmp_path)
+    plain = _host_files(a)
+    _inject(monkeypatch, "mid_moves")
+    with pytest.raises(StickApplyError, match="LAYOUT MOVE STOPPED"):
+        _sync(b, stick, "host-b")
+    monkeypatch.undo()
+
+    def old_repair(s):
+        raise StickError("Stick schema is newer than this host's Cortex "
+                         "Stick tool")
+    monkeypatch.setattr(stickmod, "_refuse_mid_migration", lambda m: None)
+    monkeypatch.setattr(stickmod, "repair_manifest", old_repair)
+    with pytest.raises(StickError, match="schema is newer"):
+        stickmod.encrypt_stick(stick, PASS, kdf_params=FAST_KDF)
+    monkeypatch.undo()
+    m = _manifest(stick)
+    assert m["schema_version"] == 2 and m.get(LAYOUT_MIGRATION)
+    assert _passport(stick)["enc"]["state"] == "migrating"
+    files = _stick_files(stick)
+    assert any(x.startswith(ENC_MAGIC) for x in files.values())
+    loose = [p for p in (stick / "memories" / "cc" / "memory").iterdir()
+             if p.is_file()]
+    assert loose, "the move must still be half done"
+    return a, b, stick, plain
+
+
+def _finish_and_sync(a, b, stick, plain):
+    _assert_schema_2(stick)
+    assert _passport(stick)["enc"]["state"] == "ready"
+    assert all(x.startswith(ENC_MAGIC) for x in _stick_files(stick).values())
+    for h in (a, b):
+        unlock_stick(stick, h, PASS)
+    for h, hid in ((a, "host-a"), (b, "host-b"), (a, "host-a")):
+        _sync(h, stick, hid)
+    _assert_schema_2(stick)
+    assert _host_files(a) == _host_files(b) == plain   # an unbroken run's end
+    (_mem(a) / _name(77)).write_text('{"secret": "new"}')
+    _sync(a, stick, "host-a")
+    assert _sync(b, stick, "host-b").to_host == ["memories/cc/memory/" + _name(77)]
+
+
+def test_d_f4_a_resumed_encrypt_finishes_a_half_moved_stick(tmp_path, monkeypatch):
+    a, b, stick, plain = _f4(tmp_path, monkeypatch)
+    for h in (a, b):
+        unlock_stick(stick, h, PASS)
+    with pytest.raises(StickError, match="run `mnemo-cortex stick encrypt` again"):
+        _sync(b, stick, "host-b")                      # sync names the way out
+    stickmod.encrypt_stick(stick, PASS, kdf_params=FAST_KDF)   # ... and it works
+    _finish_and_sync(a, b, stick, plain)
+
+
+def test_d_f4_a_wrong_passphrase_refuses_before_anything_moves(tmp_path, monkeypatch):
+    a, b, stick, plain = _f4(tmp_path, monkeypatch)
+    before = _tree(stick)
+    with pytest.raises(StickError, match="Wrong passphrase"):
+        stickmod.encrypt_stick(stick, "not the passphrase", kdf_params=FAST_KDF)
+    assert _tree(stick) == before                    # byte for byte, no file moved
+    stickmod.encrypt_stick(stick, PASS, kdf_params=FAST_KDF)
+    _finish_and_sync(a, b, stick, plain)
+
+
+def test_d_f4_a_move_cut_again_inside_encrypt_is_a_stick_error_and_reruns(
+        tmp_path, monkeypatch):
+    a, b, stick, plain = _f4(tmp_path, monkeypatch)
+    _moves(monkeypatch, 3)
+    with pytest.raises(StickError, match="LAYOUT MOVE STOPPED PART-WAY") as ei:
+        stickmod.encrypt_stick(stick, PASS, kdf_params=FAST_KDF)
+    monkeypatch.undo()
+    assert "stick encrypt` again, with the same passphrase" in str(ei.value)
+    assert isinstance(ei.value.__cause__, OSError)
+    assert _manifest(stick).get(LAYOUT_MIGRATION)
+    assert _passport(stick)["enc"]["state"] == "migrating"
+    stickmod.encrypt_stick(stick, PASS, kdf_params=FAST_KDF)   # the same command
+    _finish_and_sync(a, b, stick, plain)
+
+
+def test_d_f4_a_file_on_the_stick_twice_stops_encrypts_move_and_deletes_nothing(
+        tmp_path, monkeypatch):
+    a, b, stick, plain = _f4(tmp_path, monkeypatch)
+    mem = stick / "memories" / "cc" / "memory"
+    src = sorted(p for p in mem.iterdir() if p.is_file())[0]
+    twin = mem / shard_of(src.name) / src.name
+    twin.parent.mkdir(exist_ok=True)
+    shutil.copy2(src, twin)
+    before = _tree(stick)
+    with pytest.raises(StickError, match=f"{src.name} is on the stick twice"):
+        stickmod.encrypt_stick(stick, PASS, kdf_params=FAST_KDF)
+    assert _tree(stick) == before                    # nothing moved or deleted
+    assert _passport(stick)["enc"]["state"] == "migrating"
+    twin.unlink()                                    # the person removes the copy
+    stickmod.encrypt_stick(stick, PASS, kdf_params=FAST_KDF)
+    _finish_and_sync(a, b, stick, plain)
+
+
+def test_d_a_newer_schema_is_refused_before_already_encrypted(tmp_path):
+    a, b, stick = _world(tmp_path, enc=True, flat=False)
+    m = _manifest(stick)
+    m["schema_version"] = stickmod.STICK_SCHEMA_VERSION + 1
+    (stick / "manifest.json").write_text(json.dumps(m))
+    before = _tree(stick)
+    with pytest.raises(StickError, match="schema is newer"):
+        stickmod.encrypt_stick(stick, PASS, kdf_params=FAST_KDF)
+    assert _tree(stick) == before
