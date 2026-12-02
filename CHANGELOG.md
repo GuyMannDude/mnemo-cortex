@@ -1,6 +1,62 @@
 # Changelog
 
-## Unreleased — the stick keeps memory files in 256 sub-folders (schema 2), so a FAT32 folder no longer fills; the first sync moves an old stick (2026-11-29)
+## v4.29.0 — catch-up release: default model off the retired gemini-2.5-flash; Cortex Stick schema 2 and resumable sync; a demoted memory stays demoted (2026-12-01)
+
+This release tags what was already on `master`. The 37 entries below this
+one, down to v4.28.4, were merged between 2026-11-13 and 2026-11-29 and were
+in no tagged release until now. Each keeps its own date and detail; this
+entry is the short version. The only changes made for the release itself are
+the version number and the rebuilt Claude Desktop bundle.
+
+**Upgrading? Two things to read first.**
+- **The default model.** OpenRouter and Google retired `gemini-2.5-flash` on
+  2026-12-01, and v4.28.4 and earlier ship it as the default. If your config
+  names it, change that `model:` line to `google/gemini-3.8-flash`
+  (OpenRouter) or `gemini-3.8-flash` (Google) and restart. Details and
+  prices: the 2026-11-28 "default model" entry below.
+- **Cortex Stick users: update every host before the stick visits it.** The
+  first real sync on an updated host moves the stick to schema 2. A host on
+  an older Mnemo then refuses that stick and writes nothing. Details: the
+  2026-11-29 "schema 2" entry below.
+
+**What is in it.**
+- **Cortex Stick.** Memory files live in up to 256 sub-folders (schema 2),
+  so a FAT32 or exFAT folder no longer fills. A sync that stops part-way
+  resumes on the next sync. One file the stick cannot read no longer kills
+  the sync and is never read as a delete. The stick refuses before any write
+  when a folder would overflow. The Windows eject says why it failed.
+- **Demoted memories stay demoted.** Recall never serves one, a re-send
+  leaves it demoted, and a demoted memory no longer blocks a new save as its
+  near-duplicate.
+- **Two processes, one store.** One lock per record: a second process can no
+  longer lose the server's update to a memory or trajectory file, and a
+  closed server lets go of its lock files.
+- **Vector index.** `/vec/status` counts index rows whose record is gone;
+  `POST /vec/backfill?prune_orphans=true` removes them, archived first.
+  Recall no longer serves a memory whose file is gone. A hosted embedding
+  model gets the index's size, and a wrong size stops the server at startup
+  instead of failing later.
+- **Models.** New defaults (see above). Save-time classification and query
+  expansion run on a small fast model, and a reply cut at the token cap is a
+  miss, not an answer.
+- **Dreamer.** Each dream is saved once; a dream whose save failed is saved
+  on the next run; the nightly run tries once more when it fails.
+- **Capture.** Clients send their seat and clock; a capture pause is a
+  window on event time, per seat.
+- **Installer and CLI.** The robot installer's service runs on the settings
+  the installer writes and backs off when the server keeps failing to start.
+  `mnemo-cortex health` no longer prints "0 memories". A read that names an
+  unknown agent creates nothing on disk.
+- **Docs.** The agent guides (`llms.txt`, `robot.info`, README) are held to
+  the code by tests.
+- **Claude Desktop bundle** rebuilt on bridge 2.43.0 (it carried 2.42.0).
+  If you installed the one-click bundle, install the one attached to this
+  release over it.
+
+Upgrade: pull, restart the server, then restart every MCP host that runs
+the bridge.
+
+## In v4.29.0 — the stick keeps memory files in 256 sub-folders (schema 2), so a FAT32 folder no longer fills; the first sync moves an old stick (2026-11-29)
 
 **Problem.** A FAT32 folder holds at most 65,536 directory entries, and one
 memory file costs 3. So an agent's memory folder on a FAT32 stick filled at
@@ -56,7 +112,7 @@ sync's plan marker carried through the move, a file found twice, and the
 rough-edge case. `tests/fat32_probe.py` (by hand, real vfat) now checks that
 one file more than a flat folder could hold syncs into the sub-folders.
 
-## Unreleased — a stick sync that stops part-way resumes on the next sync instead of refusing until `stick repair` (2026-11-28)
+## In v4.29.0 — a stick sync that stops part-way resumes on the next sync instead of refusing until `stick repair` (2026-11-28)
 
 **Problem.** A sync that stopped in the middle (a write the OS refused, a
 yanked stick, a failed readback) left some files at their new version and the
@@ -169,7 +225,7 @@ translated). The new and changed tests fail on 12ee4bb (the merged-JSONL
 test on Windows only). 28
 mutants (those 9 + 19 on the new code) each turn a test red.
 
-## Unreleased — default model off the retired gemini-2.5-flash; classify and expansion on a small model; a cut reply is a miss (2026-11-28)
+## In v4.29.0 — default model off the retired gemini-2.5-flash; classify and expansion on a small model; a cut reply is a miss (2026-11-28)
 
 **Upgrading? Read this first.** OpenRouter retires `google/gemini-2.5-flash`
 on 2026-12-01. Google's own Gemini API retires `gemini-2.5-flash` the same
@@ -232,7 +288,7 @@ pins that `/writeback`, the reclassify pass and `migrate reclassify` use the
 classify model (`/writeback` was checked by hand: OpenRouter primary sends
 `google/gemini-3.5-flash-lite`; an Ollama primary with an OpenRouter fallback
 stays on Ollama), nor the `${NAME}` form of `classification.api_key`.
-## Unreleased — the stick refuses before any write when a FAT folder would overflow; a write the OS refuses mid-apply is a plain error, not a Traceback (2026-11-28)
+## In v4.29.0 — the stick refuses before any write when a FAT folder would overflow; a write the OS refuses mid-apply is a plain error, not a Traceback (2026-11-28)
 
 **Problem.** A FAT folder holds at most 65,536 directory entries, however
 much free space the volume has, and a memory file's 21-character name costs 3
@@ -328,7 +384,7 @@ pre-flight's write list, the "manifest written, passport not" line and the
 escaped text on `stick init`, `unlock`, `encrypt`, `brain-clone` and
 `repair` each have a test.
 
-## Unreleased — the boot's lane-freshness line prints the commit's local date, not UTC (2026-11-28)
+## In v4.29.0 — the boot's lane-freshness line prints the commit's local date, not UTC (2026-11-28)
 
 **Problem.** `agent_startup` prints "Today" in local time, but the LANE
 FRESHNESS / LANE FILE IS BEHIND line printed the lane file's last commit
@@ -341,7 +397,7 @@ optional `Date`, and the freshness line formats the commit time with it. The
 age arithmetic is unchanged. A bridge change takes effect when the client
 restarts its MCP server.
 
-## Unreleased — the stick watcher lets go of its lock files between passes; the guarded re-read never reads a stat error as absent (2026-11-27)
+## In v4.29.0 — the stick watcher lets go of its lock files between passes; the guarded re-read never reads a stat error as absent (2026-11-27)
 
 **Problem.** `mnemo stick watch` runs for days and takes host record locks
 on every pass (`_host_unchanged`). fsutil keeps one handle per lock file, so
@@ -382,7 +438,7 @@ manifest entry untouched); a real symlink loop, a faked Windows loop error
 skipped. The six for the fixes fail on 9760ab0; eleven mutants each turn the
 file red.
 
-## Unreleased — a closed server lets go of its record-lock files (2026-11-27)
+## In v4.29.0 — a closed server lets go of its record-lock files (2026-11-27)
 
 **Problem.** The cross-process record lock (1d58995) keeps one open handle
 per lock file, `<tenant>/.record-locks/NN.lock`, for the life of the process,
@@ -427,7 +483,7 @@ either name; a tenant whose index close raises still releases. The three
 red CI tests fail on 1d58995..c490539 on Windows (run 46100687330). Twelve
 mutants each turn the file red.
 
-## Unreleased — one file the stick cannot read no longer kills the sync, and is never read as a delete (2026-11-27)
+## In v4.29.0 — one file the stick cannot read no longer kills the sync, and is never read as a delete (2026-11-27)
 
 **Problem.** The Cortex Stick's scan hashed every truth file and let a read
 error propagate. One memory file another process held open (IGOR-2, 09-04:
@@ -476,7 +532,7 @@ copy (`del_stick`). A locked file would delete itself off the stick.
   real POSIX `0o400` dir); a dangling symlink stays absent; and the delete
   control (a real host delete still deletes on the stick).
 
-## Unreleased — a read naming an unknown agent creates nothing on disk (2026-11-27)
+## In v4.29.0 — a read naming an unknown agent creates nothing on disk (2026-11-27)
 
 **Problem.** Every endpoint, reads included, took its tenant from
 `TenantManager.get`, which is get-or-create: one `GET /transcripts?agent_id=x`
@@ -512,7 +568,7 @@ Cost: each unknown-id read now builds and removes a temp tenant (two small
 sqlite files); measured on IGOR, one `/context` 166 ms on ext4 (master's
 first call: 193 ms, paid once) and 3.9 ms on tmpfs.
 
-## Unreleased — a second process can no longer lose the server's update to a memory record or trajectory file (2026-11-27)
+## In v4.29.0 — a second process can no longer lose the server's update to a memory record or trajectory file (2026-11-27)
 
 **Problem.** Item 17's record lock covered threads inside the server only.
 The Cortex Stick sync and `mnemo migrate reclassify` write the same
@@ -552,7 +608,7 @@ salted per process, so two processes would not even agree on a stripe.
   readback check fail mid-pass and tore the stick's generation.
 - The Windows CI job runs the new two-process tests.
 
-## Unreleased — a session shipped without a trusted clock gets a text-free transcript pointer instead of none (2026-11-27)
+## In v4.29.0 — a session shipped without a trusted clock gets a text-free transcript pointer instead of none (2026-11-27)
 
 **Problem.** The transcript archive writes one recall "pointer" memory per
 top-level session. When any archived line of a session came from a shipper
@@ -586,7 +642,7 @@ discarded pointer was never stored.
   pointer on its next upload. One that is never uploaded again keeps none
   (no backfill in this change).
 
-## Unreleased — the dreamer's git-sync check watches the repo root, never skips silently, and knows pinned checkouts (2026-11-24)
+## In v4.29.0 — the dreamer's git-sync check watches the repo root, never skips silently, and knows pinned checkouts (2026-11-24)
 
 **Problem.** Three faults in the nightly git-sync check (`MNEMO_DREAM_GIT_SYNC_CHECK`):
 - A watched path with no `.git` directly inside it was dropped with no line.
@@ -672,7 +728,7 @@ discarded pointer was never stored.
   unchanged-behaviour controls. 10 mutants of the fix all go red on Linux.
   CI: a `windows-latest` job runs this file on real Windows git.
 
-## Unreleased — the clients send their seat and clock (item 18c', 2026-11-23)
+## In v4.29.0 — the clients send their seat and clock (item 18c', 2026-11-23)
 
 **Problem.** 18b' made a pause a window per (tenant, seat) on event time, but
 no client sent a seat, a clock or an event span. A pause from any seat on a
@@ -734,7 +790,7 @@ time only.
   `test_transcript_ship.py`, `seat-clock.test.js` (21: the 422 rule, flush
   labelling, the replayed-spool seat) and one in `capture-buffer.test.js`.
 
-## Unreleased — a capture pause is a window on event time, per seat (item 18b', 2026-11-19)
+## In v4.29.0 — a capture pause is a window on event time, per seat (item 18b', 2026-11-19)
 
 **Problem.** A capture pause only answered "is capture off right now". Anything created during the pause but posted after it lifted landed: a bridge flush or jsonl-sync batch sent late, a `source=tool` save carrying an old timestamp, and every transcript upload after the pause (the shipper re-sent the whole file, pause lines included). A pause also covered a whole tenant, so one seat's pause (one of several Claude Code seats sharing a tenant) discarded every other seat's capture.
 
@@ -752,7 +808,7 @@ time only.
 - **Not covered:** every ambient `/writeback` and every transcript upload reads and parses the whole (never-pruned) window log. Fine at our pause rate; a fleet that pauses thousands of times would want an index.
 - Tests: 34 in `tests/test_pause_windows.py`, including CC's six: a late post through each pipe never lands; a bystander seat's events land; an unlabelled client is over-gated; an untimed line written before its in-window sibling is withheld; a file spanning a window uploaded twice gives no 409 and its stubs stay put; a client clock 10 minutes slow falls back and nothing in the window lands. Against the previous code 15 of the 16 fail; the 16th (a `source=tool` save posted inside an open window with an older timestamp is discarded) passes there by design: it guards the post-time check the old gate already had. A direct run on the previous code shows the leak itself: a write made during a pause and posted after it lands, and so do a secret line and an untimed blob. Seven mutants (untimed looks back only, the clock always trusted, a seatless writer seeing only unseated windows, seat ignored, no frozen replay, the trailing run always archived, no post-time check on a trusted span) each turn a test red. Five tests come from a code-review pass on the first draft and fail on it: a `last-prompt` copying an in-window prompt; an untimed line in an idle stretch inside a window; one torn read of the pause file; a timestamp-only save that started before the window; a half-written last line with no window. Five come from CC's review (#6942) and four of them fail on the first build: a session spanning a closed window gets its pointer on the first upload; a pointer never holds a first prompt from the window; a pointer written while the window is live holds no window text; epoch milliseconds are no event time. The fifth is the control and passes on both by design: a client's pointer-shaped save (same session id, tags, `timestamp`, plus `window_exempt`-style query and body fields) is still discarded. A sixth, from a code-review pass on the fix, guards the gated pointer for an upload with no `client_now` and a clock 10 minutes slow; it fails when the exemption is unconditional. Four more from CC's second review (#6944): a line archived with no trusted clock keeps the pointer gated when the file then grows under a trusted clock, and when it is re-sent byte-identical; a manifest with no marker is untrusted, re-sent or grown; and an `ai-title` never reaches the pointer through the title fallback. The first three fail on the previous build; the fourth passes there (CC probed it clean) and guards it. Two mutants (the marker not sticky; a missing marker read as trusted) each turn a test red. Three more tests from a code-review pass pin the paths those did not: a `client_now` sent but off archives lines as untrusted; a same-bytes repair that archives a previously held line without a trusted clock is untrusted; `reprocess` keeps the marker. Each has a mutant that only it catches. Two existing tests change with the contract (`test_transcripts`, `test_transcript_ship`: an upload during a pause is archived, not refused).
 
-## Unreleased — fixed-id writers: one lock per record, and a demote always wins (2026-11-18)
+## In v4.29.0 — fixed-id writers: one lock per record, and a demote always wins (2026-11-18)
 
 **Problem.** Eight code paths write a memory record (`memory/<id>.json`): writeback, Analyst/Muse notes, archived sessions, demote, the supersede mark, the lens marker, reclassify and the proposal applier. Some write from a worker thread (writeback, demote, supersede mark, the applier, which runs inside the facts transaction) while the loop keeps running others' read-then-write (reclassify, lens marker). A write landing between another writer's read and write was lost: a reclassify could write back a copy read before a demote, erasing the stamp while demote answered `demoted: true`; the next identical re-send then passed item 16's check and the memory came back live. Separately, a writer that wrote, then awaited its seal (or the archival embed), then upserted could put back the vector a demote had just deleted. And the archived-session writer had no superseded check at all: a demoted archived id was rewritten, re-sealed and re-indexed (with a plain, non-atomic `write_text` on the loop).
 
@@ -767,7 +823,7 @@ time only.
 - **Cost, measured on a Linux laptop's NVMe (ext4), 1,000 writebacks through the real server, 3 runs each:** median 37.3 ms per write before, 38.1 ms after (+2 %, inside the run spread of 36.6 to 41.0 ms). The raw check-and-write step: 13.14 ms before, 13.34 ms after. The two lens-scan reads that 17 d moved onto the loop, on a 20,000-row index (10,000 session logs, half read): 0.64 ms (count) and 1.47 ms (pending, limit 120).
 - Tests: 10 in `tests/test_fixed_id_writers.py`: two spellings share a lock; a writer under another spelling waits and both changes land; `update_record`'s contract (missing, raising mutate, unreadable); a demote written from a worker during reclassify's read-then-write survives; a real demote request served while the writeback awaits its seal leaves the record stamped and no vector; superseding a demoted memory keeps the demote; the same for an Analyst note (demote between write and upsert); a demoted archived session is not rewritten, re-sealed or re-indexed; a demote during the archival embed leaves no vector and nothing owed; a failed proposal close undoes only the applier's fields and keeps a demote. Four existing tests follow the write to its new module (`test_atomic_writers` x2, `test_proposal_envelope`, `test_transcripts`). Against the previous code all 10 fail: 6 show the bug (vector back, stamp replaced or erased, record rewritten); 3 cannot import the new helpers; the reclassify race test's demoter calls `update_record`, so it proves itself through the no-lock mutant instead. Eight mutants (no lock, raw-path key, each of the three re-checks dropped, the superseded check dropped, supersede overwriting a stamp, undo not removing an added key) each turn a test red.
 
-## Unreleased — ledger verify names an id sealed twice with different testimony (2026-11-18)
+## In v4.29.0 — ledger verify names an id sealed twice with different testimony (2026-11-18)
 
 **Problem.** A fixed-id writer can seal one id twice with different testimony: an archived session summarised again under `sha256('archived:'+session)`, a writeback re-send whose sealed `decisions_made` / `projects_referenced` changed (the id covers session, timestamp and text only), an Analyst note whose key facts changed (the id covers the summary only). Each seal is honest, so `verify` read the record `sealed` against the latest one and said nothing about the testimony it replaced.
 
@@ -777,7 +833,7 @@ time only.
 - `docs/memory-ledger.md` and `robot.info` describe it.
 - Tests: 6 in `tests/test_ledger_reseal.py`: different words named with their seqs and ok stays true; same testimony not named; two ids listed in id order; a reseal past a break not named; a real writeback re-send with new decisions (same id) named over HTTP; the CLI prints it. Against the previous `ledger.py` the five report tests fail (the HTTP re-send test included); against the previous `cli.py` the CLI test fails. Mutants (list an id sealed once, count untrusted entries, count seals instead of distinct words) each turn a test red.
 
-## Unreleased — the lens scan uses the shared vec connection on the event loop only (2026-11-18)
+## In v4.29.0 — the lens scan uses the shared vec connection on the event loop only (2026-11-18)
 
 **Problem.** A tenant's `VecStore` is one sqlite3 connection shared with the event loop, and sqlite3 keeps transaction state per connection, not per thread. The Analyst/Muse candidate scan ran `session_log_source_count`, `pending_lens_sources` and `mark_lens_processed` (`with conn:` = INSERT then commit, or rollback on error) inside `asyncio.to_thread`. That commit could commit half of a loop-side `delete_many`; that rollback could undo a loop-side upsert.
 
@@ -787,7 +843,7 @@ time only.
 - The stick's index-cleanup line says `1 memory ... its vector stays` in the singular (was `their vectors stay`).
 - Tests: `tests/conftest.py` gains a `vec_thread_tripwire` fixture that records the thread of every call on a store's connection. `tests/test_vec_loop_thread.py`: a full lens pass (one legacy-marked log that gets marked, one candidate that becomes a note) makes every call from the loop thread; a control proves the tripwire sees a `to_thread` call. Against the previous `analyst.py` the first fails, naming the 5 off-loop calls (2 reads, the mark's enter/execute/exit). Mutants: the mark back in the worker, the mark dropped, the scan on the loop: each turns a test red (the third via the existing loop-starvation test).
 
-## Unreleased — the stick's sync report names the vec cleanup for memories it deleted here (2026-11-18)
+## In v4.29.0 — the stick's sync report names the vec cleanup for memories it deleted here (2026-11-18)
 
 **Problem.** A Cortex Stick sync that deletes a memory file on this host (deleted on the other host, carried here) leaves that memory's vector in the tenant's index. Recall drops it and `/vec/backfill?prune_orphans=true` can remove it (both below), but the sync said nothing about it.
 
@@ -797,7 +853,7 @@ time only.
 - **Report only** (CC ruling, round one): the stick never opens the VecStore (the server owns its one connection) and never runs the prune.
 - Tests: 6 in `tests/test_stick_index_cleanup.py`: the line after a carried delete (two tenants, default without agent_id, and nothing on the host that deleted it first); a dry run says "would be"; the stick never opens the VecStore (a tripwire that a mutant opening it trips); no host deletes, no line; only memory-channel deletes count; the CLI prints it. Against the previous `cli.py`: the CLI test fails; against the previous `stick.py` the file cannot import `_index_cleanup`.
 
-## Unreleased — POST /vec/backfill?prune_orphans=true removes the index rows whose record is gone, archived first (2026-11-18)
+## In v4.29.0 — POST /vec/backfill?prune_orphans=true removes the index rows whose record is gone, archived first (2026-11-18)
 
 **Problem.** Recall drops a vec row whose record file is gone, and `/vec/status` counts them (both below), but nothing removed them: every orphan kept costing a recall slot and a warning. Its `vec_sources.text` is the last copy of that memory's text, so removing it is destructive.
 
@@ -814,7 +870,7 @@ time only.
 - `robot.info` describes the two new parameters.
 - Tests: 17 in `tests/test_vec_orphan_prune.py`: off unless asked; archive then removal from all three tables; dry run touches nothing; over a quarter refuses and force overrides it; an empty and a missing folder refuse even with force; a folder holding only stray files refuses; a 1,200-row prune clears every table across chunks; a moved data dir prunes nothing; an id saved again after the count keeps its row; an archive that cannot be written deletes nothing; the refusal touches nothing; the recall warning names the prune; the analyst is not swallowed by an orphan and finds a moved twin (and its demotion); the rulekeeper skips an orphan and finds a moved twin (and its demotion). Against the previous code: old analyst + rulekeeper = the 4 note tests fail; old server = 7 fail (all but the off-by-default control and the function tests). Five mutants (no re-check, delete before archive, force beats the empty folder, any file counts as a record, first chunk only) each turn the file red. Full suite 1389 → 1406 passed, 1 skipped.
 
-## Unreleased — /vec/status counts the index rows whose record is gone (2026-11-18)
+## In v4.29.0 — /vec/status counts the index rows whose record is gone (2026-11-18)
 
 **Problem.** Since "recall no longer serves a memory whose file is gone" (below), recall drops a vec row with no record behind it, but the row stays in the index and nothing counted it: `/vec/status` `indexed` included every one. A memory folder that is not mounted, a stick sync that removed files on this host, or a hand delete left no number a health check or a deploy could read.
 
@@ -826,7 +882,7 @@ time only.
 - Tests: 5 in `tests/test_vec_orphan_count.py`: the Windows compare folds case and reads both separators; the POSIX compare is exact and leaves a backslash path to the disk check; the disk check (a record outside the folder is there; a deleted record, a directory and a broken link with a memory's name are orphans; a missing folder) and, on the same rows, that the count equals recall's own `record_file` rule row by row; `/vec/status` counts 1 orphan and 1 row with no source after a record is deleted (0 and 0 before, the control); a moved data dir counts no orphans (and 2 once its files are gone). The 2 `/vec/status` tests fail on the server before this change. Each of these fails a test: ignoring the case fold, dropping the `record_file` pass, splitting on both separators on every platform, zeroing `source_unknown`, listing every name instead of regular files.
 - Nothing is deleted; the prune is item 14 C.
 
-## Unreleased — a re-send of a demoted memory leaves it demoted (2026-11-18)
+## In v4.29.0 — a re-send of a demoted memory leaves it demoted (2026-11-18)
 
 **Problem.** `/writeback` derives the memory id from `session_id`, timestamp and text, so an identical re-send maps to the same id: an import retried, a backfill or stick carry that reuses one timestamp, the dreamer's re-send of a dream whose answer was lost. If that memory had been demoted (or superseded by a later save) in between, the re-send overwrote the record with a fresh one without `superseded_by`, sealed it in the ledger again and put its vector back: `/context` served a memory the user had demoted. The Analyst and Muse have the same shape (note id = lens + agent + summary): a note derived again after its demote was rewritten the same way. The dedup gate could not catch it, because the demote had taken that note's vector out of the index.
 
@@ -837,7 +893,7 @@ time only.
 - Who reads the answer's `status`: the MCP bridge (`held` / `paused` branches; anything else reads as saved, and it never sends a timestamp, so it cannot reach this), `mnemo-cc-sync.py` (reads `memory_id` only, sends no timestamp), the dreamer (any 200 is saved: the failed mark clears), `/chat` (passes `save_status` through, sends no timestamp), the robot installer's smoke save (unique marker, no timestamp), and the transcript upload's pointer save (it sends the session's first timestamp, so it can reach this: a pointer whose first save landed but was not recorded, then demoted, then re-uploaded, records the demoted memory's id and answers `pointer: "superseded"`; only tests read that field). None needed a change.
 - Tests: 4 in `tests/test_resend_stays_superseded.py` and 1 in `tests/test_dream_records.py`. An identical import re-sent after a demote answers `superseded` with the demote stamp, the record's bytes and its ledger entries are unchanged, the vector stays out, and `/context` serves the live neighbour from the VEC lane but not it; a re-send of a memory superseded by a later save names the newer id; the Analyst skips a demoted note (counted, record and ledger unchanged, not indexed, source marked); the dreamer's retry of a demoted dream gets `superseded`, clears its mark, and the demote holds. Control: a re-send of a live memory still answers `archived` and stays indexed. All 5 fail on the code before this change; with only the server check off the 3 server tests fail, with only the Analyst check off the Analyst test fails, and with `superseded_by` always None all 4 behaviour tests fail.
 
-## Unreleased — recall no longer serves a memory whose file is gone (2026-11-18)
+## In v4.29.0 — recall no longer serves a memory whose file is gone (2026-11-18)
 
 **Problem.** A memory's vector can outlive its record file: a hand delete, a sync that removed the file on this host, a memory folder that is not mounted right now. `/context` (VEC, LEX and the recent lens) served such a row from the index text alone, with no category, no stale warning and no `superseded_by` check; `/preflight` showed it to the reasoner; the write-time dedup gate let it hold a new save. And because `source_file` is stored as an absolute path, a data dir that moved (new disk, restored copy, another home) made every row look like that: recall skipped the record read for every hit, so category filters, the demoted-memory drop and stale warnings were all silently off.
 
@@ -849,7 +905,7 @@ time only.
 - `find_near_duplicates` and `dedup._search` take `memory_dir` as a required keyword: left out, a moved data dir would turn the gate off without a sound.
 - When every vec row a `/context` request reaches is an orphan (an unmounted or moved-away memory folder), the VEC lane serves nothing, and the slow L3 disk walk runs, as it does for an empty index.
 
-## Unreleased — a dream whose save failed is saved on the next run (2026-11-18)
+## In v4.29.0 — a dream whose save failed is saved on the next run (2026-11-18)
 
 **Problem.** Since "the dreamer saves each dream once in its tenant" (below), a dream whose `/writeback` fails is not searchable at all, and the only sign was an error line in the dreamer's log.
 
@@ -857,7 +913,7 @@ time only.
 - When the `/writeback` fails, the dreamer marks its record in `dreams/records/` with `"writeback": "failed"`. At the start of the next run (not a `--dry-run`), it sends each marked record once more; a save clears the mark, a failure keeps it for the run after. Each failure is still logged at error, and now says the next run retries it.
 - The dreamer now sends the record's own `timestamp` with the save, the first time and on a retry. The save carries the dream's time, so a late save never moves the "since last dream" window, and a re-send of a save that did land (the answer was lost on the way back) gets the same memory id on the server instead of a second copy.
 - Tests: 5 in `tests/test_dream_records.py`, two of them against a real server app: a failed save marks the record; a failed retry keeps the mark and an unmarked record is not sent; the next run saves the marked dream into the index and the window does not move; a re-send of a save that landed adds no file; `main()` retries before the run and never on a dry run. All 5 fail on the code before this fix; removing the timestamp from the save fails both server tests, never clearing the mark fails them too, and sending unmarked records fails the not-sent test. The record is rewritten atomically when the mark is set or cleared. `test_main_wires_the_retry` in `tests/test_dream_retry.py` now stubs the retry so it never reads the real records folder.
-## Unreleased — /preflight still shows the reasoner its two nearest live memories when a demoted one is nearer (2026-11-18)
+## In v4.29.0 — /preflight still shows the reasoner its two nearest live memories when a demoted one is nearer (2026-11-18)
 
 **Problem.** Since "recall never serves a demoted memory" (2026-11-16, below), `/preflight` drops a demoted hit from the memories it shows the reasoner. It fetched exactly 2 hits, so each dropped one left the reasoner with 1 memory, or none.
 
@@ -865,7 +921,7 @@ time only.
 - `/preflight` fetches 4 hits and keeps the first 2 live ones, so up to 2 demoted hits cost nothing.
 - `/context` is unchanged: it already fetches 3 × `max_results` (more with a category filter) and widens once when it comes back short.
 - Tests: one in `tests/test_recall_drops_superseded.py`, with an embedder that makes the demoted memory the nearest and fixes the order behind it: the reasoner sees the two nearest live memories, not the demoted one, and only two. It fails on the code before this fix, and fails with the two-memory cap removed. `_client` there takes an optional embedder.
-## Unreleased — a demoted memory no longer blocks an analyst or muse note, or shows up in the rulekeeper's pairs (2026-11-18)
+## In v4.29.0 — a demoted memory no longer blocks an analyst or muse note, or shows up in the rulekeeper's pairs (2026-11-18)
 
 **Problem.** Two more readers of the vector index trusted it the way the write-time check did before the entry below. The analyst and muse note gate (`agentb/analyst.py`) compared a new note only with the single nearest memory. If that was a demoted memory whose vector was back in the index, the note was counted as already known and never saved. The nightly rulekeeper advisory (`agentb/rulekeeper.py`) already skipped demoted memories as the new side of a pair, but it could still report one as the existing side, and a demoted hit used up one of its `top_k` slots.
 
@@ -875,7 +931,7 @@ time only.
 - Both use the same disk check as the write-time check (`superseded_by` on the hit's record; a record that cannot be read counts as live).
 - Tests: two in `tests/test_analyst.py` (a demoted memory does not swallow a new note; a live twin ranked behind a demoted one still dedups it) and two in `tests/test_writeback_dedup.py` (the rulekeeper reports the live twin, not the demoted hit, with `top_k=1`; it still looks at no more than `top_k` live hits). The first analyst test and the first rulekeeper test fail on the code before this fix. Removing the over-fetch fails the second analyst test and the first rulekeeper test, and removing the rulekeeper's cap fails the last.
 
-## Unreleased — a demoted memory never holds a save as its near-duplicate (2026-11-18)
+## In v4.29.0 — a demoted memory never holds a save as its near-duplicate (2026-11-18)
 
 **Problem.** The write-time near-duplicate check (`agentb/dedup.py`) trusted the vector index the way `/context` did before "recall never serves a demoted memory" (2026-11-16, below). A demoted memory whose vector was back in the index (an older backfill, a hand repair) could hold a new interactive save as its near-duplicate, quote the demoted text back as the reason, and land in the new record's `near_dup_of` when the save was forced. A demoted hit also took one of the `top_k` candidate slots, so a live twin ranked just behind it was missed.
 
@@ -884,7 +940,7 @@ time only.
 - It fetches `2 × top_k` hits and still looks at no more than `top_k` live ones, so dropped demoted hits do not cost live candidates (up to `top_k` of them).
 - Tests: four in `tests/test_writeback_dedup.py`: a demoted memory back in the index does not hold the save; a forced save does not record it in `near_dup_of`; a live twin ranked behind a demoted one is still found with `top_k=1`; and the check still looks at no more than `top_k` live hits. The first three fail on the code before this fix; removing the over-fetch fails the third, removing the `top_k` cap fails the fourth.
 
-## Unreleased — moving the dreamer's old copies takes them out of the vec index first (2026-11-18)
+## In v4.29.0 — moving the dreamer's old copies takes them out of the vec index first (2026-11-18)
 
 **Problem.** The `--move-direct-copies --apply` published just below moved every proven copy out of the dreamer memory folder, including copies that a backfill or reindex had already put in the vec index. On one live host 46 of 176 copies were indexed. Moving such a file leaves its vector behind for good: recall reads the record to drop a demoted hit, and with the file gone it serves the hit, so that dream is recalled twice. Backfill and reindex only walk files, so nothing ever visits that row again.
 
@@ -896,7 +952,7 @@ time only.
 - Run it on the host that runs both the dreamer and the server, with the dreamer's usual `MNEMO_URL` and auth token. The stick note in the entry below still applies, with one addition: a stick never carries vec indexes, so a second host that syncs the dreamer tenant and once ran its own backfill over it holds its own vectors for these copies. When the stick removes the files there, those become orphans on that host. Run `POST /vec/backfill` for agent `dreamer` on that host before its next stick sync, while the files are still there.
 - Tests: 8 new in `tests/test_dream_records.py`, five of them against a real server app (four after its own `/vec/backfill` indexed the copy): an indexed copy leaves the index and moves; the dry run counts it and changes nothing; an unindexed copy moves; a rerun moves a demoted copy; a copy still indexed after demote stays; a failed demote and an unreachable server leave the copies; `--dry-run --apply` is refused. 7 of the 8, plus the reworded dry-run test, fail on the code before this fix (the rerun test passes there by design). Every test in the file now runs against tmp folders, and the two refused-command-line tests fail at once if any action runs: an earlier fail-before run without that guard reached a real dreamer folder (restored from a snapshot, nothing lost).
 
-## Unreleased — the dreamer saves each dream once in its tenant (2026-11-18)
+## In v4.29.0 — the dreamer saves each dream once in its tenant (2026-11-18)
 
 **Problem.** `mnemo-dream.py` put every dream into the dreamer's memory folder (`agents/dreamer/memory/`) twice: its own `<dream_id>.json`, which was never indexed, and the `/writeback` save of the same brief under a second id, which is. Anything that walks that folder looking for memories missing from the index (`POST /vec/backfill`, the full reindex `mnemo-cortex migrate reindex`) would index every dream a second time. On one live host, 127 of the dreamer's 127 unindexed records were such copies. The dreamer's own copy was only there so `get_last_dream_time` could find when the last dream ran.
 
@@ -907,7 +963,7 @@ time only.
 - Changed: a dream whose `/writeback` fails is no longer reachable by recall at all. Before, its unindexed copy in the memory folder could be picked up by a later backfill (the same path that duplicated every other dream). The brief and the record are still written and the window still moves. The failure is now logged at error, not warning, and says the dream will not be searchable.
 - Tests: `tests/test_dream_records.py` (14): where the record lands, that the dreamer itself writes nothing into the memory folder and the vec walker finds no copy there, the window read from both places, the twin rules, dry run, move, skip on a taken name, and `--apply` refused without `--move-direct-copies`. 11 of them fail on the code before this fix. One line each in `tests/test_dream_provider.py` and `tests/test_dream_retry.py` now looks for the record in `dreams/records/` (3 tests).
 
-## Unreleased — recall never serves a demoted memory, whatever put its vector back (2026-11-16)
+## In v4.29.0 — recall never serves a demoted memory, whatever put its vector back (2026-11-16)
 
 **Problem.**
 - The fix below keeps backfill from re-indexing demoted memories, but `/context` and `/preflight` still trusted the index. A demoted memory whose vector was back in it (an older backfill, a hand repair, an old copy of the index) was served as live, and fed to the preflight reasoner as memory context.
@@ -918,7 +974,7 @@ time only.
 - A drain that stops on a failure moves that id to the tail of the pending list, so the next drain starts on the others. During an outage this only changes the order; one embed is still tried per drain.
 - Tests: `tests/test_recall_drops_superseded.py` (4): the vector lane (with warn-once), the lexical lane with the kNN blinded, preflight's reasoner prompt, and the drain tail. Each fails on the code before this fix. One assertion in `tests/test_vec_catchup.py` now expects the failed id at the tail.
 
-## Unreleased — a demoted memory stays demoted, and a save the embedder missed is indexed later (2026-11-15)
+## In v4.29.0 — a demoted memory stays demoted, and a save the embedder missed is indexed later (2026-11-15)
 
 **Problem.**
 - `POST /vec/backfill` put demoted memories back. Demoting a memory (a `supersedes` save, or `POST /memories/demote`) keeps its file and takes its vector out of the index, and that is all that keeps it out of recall. The backfill walker never looked at `superseded_by`, so one backfill re-indexed every demoted memory in the tenant. `mnemo-cortex migrate reindex` used the same walker and did the same.
@@ -932,7 +988,7 @@ time only.
 - Log times read `2026-11-15 20:27:03` (`%Y-%m-%d %H:%M:%S`) in `server.py`, `watcher.py` and `refresher.py`. Nothing in the repo parses the old form.
 - Tests: `tests/test_vec_catchup.py` (14) and one archived-session test in `tests/test_m_group_server.py`; each of 16 deliberate breaks of the fix fails at least one.
 
-## Unreleased — the installed service backs off when the server keeps failing to start (2026-11-15)
+## In v4.29.0 — the installed service backs off when the server keeps failing to start (2026-11-15)
 
 **Problem.** The systemd unit `robot-install.sh` writes restarts the server 5 s after every failure, forever. systemd's default start limit (5 starts in 10 s) never trips at that pace. So a server that refuses its config (a wrong-size embedding model, or a network address with no auth token) restarted every 5 s until someone noticed, and with a hosted embedding model each start is a paid call.
 
@@ -944,7 +1000,7 @@ time only.
 - The units shown in `docs/cortex-stick.md` and `docs/install-chatgpt.md` get the same two lines. The ChatGPT gate's unit also gets `RestartSec=5`: with systemd's 0.1 s default it hit the default start limit within a second and stayed down.
 - macOS, documented only: on a startup refusal launchd restarts the server every 10 s until the config is fixed. launchd has no backoff setting. The comment in `deploy/macos/com.mnemo-cortex.server.plist` says so.
 
-## Unreleased — hosted embedding models get the index's size; a wrong size stops the server at startup (2026-11-15)
+## In v4.29.0 — hosted embedding models get the index's size; a wrong size stops the server at startup (2026-11-15)
 
 **Problem.** Mnemo's index holds 768 numbers per memory. OpenAI's text-embedding-3 models answer 1536 or 3072 unless asked, and the OpenAI and OpenRouter embedders never asked, so with either as the embedding model every save failed with a 500. Nothing said why until the first save.
 
@@ -953,7 +1009,7 @@ time only.
 - At startup the server embeds one short string with the primary embedding model. If the answer is not 768 numbers it refuses to start, with one line naming the model, both sizes and what to use. An embedder that is down or slow (8 s, well inside the installer's 15 s wait for /health) only logs a warning, and the server starts as before.
 - `agentb.yaml.example`, `robot.install` and the Model Tiers note in `integrations/claude-code/README.md` say so. Google gemini-embedding still needs `extra.output_dimensionality: 768`, as before.
 
-## Unreleased — the agent guides are held to the code (2026-11-15)
+## In v4.29.0 — the agent guides are held to the code (2026-11-15)
 
 **Problem.** `robot.info`, `robot.install` and `llms.txt` are what an agent
 reads instead of the code, and nothing checked them against it. Two of them
@@ -991,7 +1047,7 @@ with a purpose line, and a route added to the server without a line in
 `robot.info` now fails the build. The CI Ollama is pinned to 0.40.16, the
 version our own Mnemo host runs.
 
-## Unreleased — Cortex Stick: the Windows eject says why it failed (2026-11-14)
+## In v4.29.0 — Cortex Stick: the Windows eject says why it failed (2026-11-14)
 
 **Problem.** On IGOR-2 the Shell.Application Eject verb returned 0 while
 the volume stayed mounted: something held a handle (GoogleDriveFS is the
@@ -1016,7 +1072,7 @@ line and toast carry the named reason. Linux and macOS are unchanged. New
 `tests/test_stick_eject_win32.py` (kernel32 is always faked; no test
 touches a real volume).
 
-## Unreleased — the nightly dream tries once more when a run fails (2026-11-14)
+## In v4.29.0 — the nightly dream tries once more when a run fails (2026-11-14)
 
 **Problem.** The dream gets one attempt a night. On 2026-11-13 the run started
 during a two-hour Anthropic outage (503s on every call), exited 1 with no
@@ -1029,7 +1085,7 @@ dry run, or for a missing key or a non-Claude model id. A second failure
 exits 1 as before. A machine that is off at the scheduled time is not
 covered: that is a Task Scheduler setting. New `tests/test_dream_retry.py`.
 
-## Unreleased — `mnemo-cortex health` stops printing "0 memories" (2026-11-13)
+## In v4.29.0 — `mnemo-cortex health` stops printing "0 memories" (2026-11-13)
 
 **Problem.** `/health` stopped sending `memory_entries` in v2.11.0, but the
 health command kept reading it with a default of 0, so every working install
@@ -1039,7 +1095,7 @@ made a working install look empty.
 **Fix.** The line shows a count only when the server sends one (servers
 before v2.11.0). New `tests/test_health_cli_api_line.py`.
 
-## Unreleased — the robot installer's service runs on the settings it writes (2026-11-13)
+## In v4.29.0 — the robot installer's service runs on the settings it writes (2026-11-13)
 
 **Problem.** `robot-install.sh` wrote its settings to
 `~/.config/mnemo-cortex/mnemo-cortex.yaml`, but the service it installed
