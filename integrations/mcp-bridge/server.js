@@ -115,6 +115,11 @@ const shareMode = SHARE_MODES.includes(process.env.MNEMO_SHARE)
 let sessionShareActive = shareMode === "always";
 
 const FETCH_TIMEOUT_MS = 10_000;
+// /writeback waits up to LOCK_DEADLINE_S (agentb/fsutil.py, 30 s) for a record
+// lock another process holds. Aborting sooner does not stop the server: it
+// finishes the write, and the capture buffer's retry lands a second copy
+// (probed, #7525). Writes wait past the deadline; reads stay at 10 s.
+const WRITE_TIMEOUT_MS = 40_000;
 const MAX_RESPONSE_CHARS = 16_000;
 
 // ── Optional integrations ──────────────────────────────────────
@@ -146,9 +151,9 @@ if (WIKI_AVAILABLE) {
 // 10-second timeout on all requests. Errors surface as tool
 // errors — the agent sees a clean message, not a stack trace.
 
-async function mnemoRequest(method, path, body) {
+async function mnemoRequest(method, path, body, timeoutMs = FETCH_TIMEOUT_MS) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   const headers = { "Content-Type": "application/json" };
   if (AUTH_TOKEN) headers["X-API-KEY"] = AUTH_TOKEN;
@@ -166,7 +171,7 @@ async function mnemoRequest(method, path, body) {
     clearTimeout(timer);
     if (err.name === "AbortError") {
       process.stderr.write(
-        `[mnemo-mcp] Request timed out: ${method} ${path} (${FETCH_TIMEOUT_MS}ms) to ${MNEMO_URL}\n`
+        `[mnemo-mcp] Request timed out: ${method} ${path} (${timeoutMs}ms) to ${MNEMO_URL}\n`
       );
       throw new Error(
         "Mnemo Cortex request timed out. The server may be overloaded or unreachable."
@@ -205,7 +210,7 @@ async function mnemoRequest(method, path, body) {
 
 // Every /writeback carries this bridge's seat and clock (item 18c').
 async function mnemoWriteback(body) {
-  return mnemoRequest("POST", "/writeback", labelled(body, SEAT));
+  return mnemoRequest("POST", "/writeback", labelled(body, SEAT), WRITE_TIMEOUT_MS);
 }
 
 // Text-bodied GET (the archive tier's format=raw is NDJSON, not JSON).
@@ -589,10 +594,10 @@ async function sendCaptureBatch(entries) {
   // that is said too and the batch stays for a retry. The agent is told.
   const { data } = await flushBatch({
     entries, body, seat: SEAT, startedAtMs: BRIDGE_STARTED_AT_MS,
-    post: (b) => mnemoRequest("POST", "/writeback", b),
+    post: (b) => mnemoRequest("POST", "/writeback", b, WRITE_TIMEOUT_MS),
     readWindows: (since) => mnemoRequest(
       "GET", `/capture/windows?${new URLSearchParams({ agent_id: AGENT_ID, since: String(since) })}`),
-    resend: (b) => mnemoRequest("POST", "/writeback", b),
+    resend: (b) => mnemoRequest("POST", "/writeback", b, WRITE_TIMEOUT_MS),
     writeSpool: spoolWriter(join(MNEMO_STATE_DIR, "422-spool"), AGENT_ID),
     onLine: loud,
   });

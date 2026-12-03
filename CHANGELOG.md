@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **Bridge: an auto-capture batch could be stored twice (#7525).** The bridge
+  gave every request 10 s, but the server waits up to 30 s
+  (`LOCK_DEADLINE_S`) for a record lock another process holds. A `/writeback`
+  that waited past 10 s was aborted on the client and still written by the
+  server, and the capture buffer's retry then stored the same entries again
+  under a new id (probed: a 15 s lock hold gave 2 sealed copies, a 5 s hold
+  gave 1). `/writeback` calls now wait 40 s; reads stay at 10 s. A test fails
+  if the write timeout is not above the server's lock deadline.
+
 ## v4.29.0 — catch-up release: default model off the retired gemini-2.5-flash; Cortex Stick schema 2 and resumable sync; a demoted memory stays demoted (2026-12-01)
 
 This release tags what was already on `master`. The 37 entries below this
