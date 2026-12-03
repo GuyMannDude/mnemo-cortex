@@ -122,6 +122,12 @@ if (
     _LEGACY_OFFSET.rename(OFFSET_FILE)
 
 # Batching policy
+# POST /writeback waits past the server's record-lock deadline
+# (agentb/fsutil.py LOCK_DEADLINE_S = 30 s). At 15 s the sync gave up while
+# the server still finished the write, kept its offset, and the next tick
+# stored the same batch again (probed, #7545). Reads stay at 15 s.
+WRITE_TIMEOUT_S = 40
+
 MIN_TURNS_PER_BATCH = 6
 MAX_TURNS_PER_BATCH = 20
 SUMMARY_MAX_CHARS = 12000
@@ -335,7 +341,7 @@ def post_to_mnemo(session_id: str, summary: str, key_facts: list,
         headers=_headers(),
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    with urllib.request.urlopen(req, timeout=WRITE_TIMEOUT_S) as resp:
         return json.loads(resp.read())
 
 

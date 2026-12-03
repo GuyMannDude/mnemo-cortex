@@ -15,6 +15,16 @@
   automatically, so they stay at 10 s. A test fails if the write timeout is
   not above the server's lock deadline, and a regression test replays the
   probe on a real server with a short injected lock deadline.
+- **cc-sync: a Claude Code batch could be stored twice (#7545).** Same cause
+  in `mnemo-cc-sync.py`: `POST /writeback` waited 15 s, kept its offset on a
+  timeout and re-sent the batch next tick, while the server still finished the
+  first write when the lock freed (probed with the real sync: a 20 s lock hold
+  gave 2 copies, a 5 s hold gave 1). Its summary is a routine log and it sends
+  no timestamp, so the near-duplicate hold is skipped and the ids differ. The
+  write now waits 40 s (`WRITE_TIMEOUT_S`); the pause-window read stays at
+  15 s. A test fails if the write timeout is not above the lock deadline, and
+  a regression test runs the sync's real `main()` twice on a real server with
+  a short injected deadline.
 
 ## v4.29.0 — catch-up release: default model off the retired gemini-2.5-flash; Cortex Stick schema 2 and resumable sync; a demoted memory stays demoted (2026-12-01)
 
