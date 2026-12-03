@@ -118,7 +118,8 @@ const FETCH_TIMEOUT_MS = 10_000;
 // /writeback waits up to LOCK_DEADLINE_S (agentb/fsutil.py, 30 s) for a record
 // lock another process holds. Aborting sooner does not stop the server: it
 // finishes the write, and the capture buffer's retry lands a second copy
-// (probed, #7525). Writes wait past the deadline; reads stay at 10 s.
+// (probed, #7525). /writeback waits past the deadline; everything else
+// stays at 10 s.
 const WRITE_TIMEOUT_MS = 40_000;
 const MAX_RESPONSE_CHARS = 16_000;
 
@@ -148,7 +149,7 @@ if (WIKI_AVAILABLE) {
 }
 
 // ── Mnemo API client ───────────────────────────────────────────
-// 10-second timeout on all requests. Errors surface as tool
+// 10 s by default; /writeback passes WRITE_TIMEOUT_MS. Errors surface as tool
 // errors — the agent sees a clean message, not a stack trace.
 
 async function mnemoRequest(method, path, body, timeoutMs = FETCH_TIMEOUT_MS) {
