@@ -9,8 +9,12 @@
   that waited past 10 s was aborted on the client and still written by the
   server, and the capture buffer's retry then stored the same entries again
   under a new id (probed: a 15 s lock hold gave 2 sealed copies, a 5 s hold
-  gave 1). `/writeback` calls now wait 40 s; reads stay at 10 s. A test fails
-  if the write timeout is not above the server's lock deadline.
+  gave 1). `/writeback` calls now wait 40 s; reads stay at 10 s. The longer
+  wait covers `/writeback` only: the bridge's other lock-taking posts
+  (`/trajectory/save`, `/memories/demote`, `/facts*`) are not retried
+  automatically, so they stay at 10 s. A test fails if the write timeout is
+  not above the server's lock deadline, and a regression test replays the
+  probe on a real server with a short injected lock deadline.
 
 ## v4.29.0 — catch-up release: default model off the retired gemini-2.5-flash; Cortex Stick schema 2 and resumable sync; a demoted memory stays demoted (2026-12-01)
 
