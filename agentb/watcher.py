@@ -34,6 +34,11 @@ from datetime import datetime, timezone
 
 import httpx
 
+try:
+    from agentb.tls_context import shared_ssl_context
+except ImportError:  # run as a plain script, agentb not installed: the sibling file
+    from tls_context import shared_ssl_context
+
 # ─────────────────────────────────────────────
 #  Config
 # ─────────────────────────────────────────────
@@ -317,6 +322,7 @@ def ingest_exchange(prompt: str, response: str, metadata: dict = None) -> bool:
             json=payload,
             headers=headers,
             timeout=5.0,
+            verify=shared_ssl_context(),
         )
         if resp.status_code == 200:
             return True
@@ -331,7 +337,7 @@ def ingest_exchange(prompt: str, response: str, metadata: dict = None) -> bool:
 def check_mnemo_health() -> bool:
     """Check if Mnemo Cortex is reachable."""
     try:
-        resp = httpx.get(f"{MNEMO_URL}/health", timeout=3.0)
+        resp = httpx.get(f"{MNEMO_URL}/health", timeout=3.0, verify=shared_ssl_context())
         return resp.status_code == 200
     except Exception:
         return False

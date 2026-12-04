@@ -21,6 +21,11 @@ from pathlib import Path
 
 import httpx
 
+try:
+    from agentb.tls_context import shared_ssl_context
+except ImportError:  # run as a plain script, agentb not installed: the sibling file
+    from tls_context import shared_ssl_context
+
 MNEMO_URL = os.environ.get("MNEMO_URL", "http://localhost:50001")
 AGENT_ID = os.environ.get("MNEMO_AGENT_ID", "rocky")
 
@@ -42,6 +47,7 @@ def fetch_context(recent: int) -> str:
             f"{MNEMO_URL}/sessions/recent",
             params={"agent_id": AGENT_ID, "n": recent},
             timeout=5,
+            verify=shared_ssl_context(),
         )
         if resp.status_code == 200:
             context_text = resp.json().get("context", "")
@@ -59,6 +65,7 @@ def fetch_context(recent: int) -> str:
                     "max_results": 3,
                 },
                 timeout=8,
+                verify=shared_ssl_context(),
             )
             if resp.status_code == 200:
                 chunks = resp.json().get("chunks", [])
@@ -103,7 +110,7 @@ def main():
 
     # Check Mnemo health
     try:
-        resp = httpx.get(f"{MNEMO_URL}/health", timeout=3)
+        resp = httpx.get(f"{MNEMO_URL}/health", timeout=3, verify=shared_ssl_context())
         if resp.status_code == 200:
             log.info(f"  Mnemo:     ✓ connected")
         else:

@@ -563,7 +563,7 @@ def test_cli_seal_all_continues_past_one_refused_tenant(tmp_path, monkeypatch):
         def json(self): return self._b
     posted = []
     def fake_get(*a, **k): return R(200, {"status": "ok"})
-    def fake_post(url, json=None, headers=None, timeout=None):
+    def fake_post(url, json=None, headers=None, timeout=None, verify=None):
         posted.append(json["agent_id"])
         if json["agent_id"] == "aa":
             return R(400, {"detail": "Invalid agent_id"})
@@ -595,7 +595,7 @@ def test_cli_seal_all_continues_past_a_transport_error(tmp_path, monkeypatch):
                                 "sealed": 0, "altered": [], "missing": [], "unsealed": [], "disputed": []}
     posted, timeouts = [], []
     def fake_get(*a, **k): return R()
-    def fake_post(url, json=None, headers=None, timeout=None):
+    def fake_post(url, json=None, headers=None, timeout=None, verify=None):
         posted.append(json["agent_id"]); timeouts.append(timeout)
         if json["agent_id"] == "aa":
             raise httpx.ReadTimeout("timed out")

@@ -26,6 +26,8 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
+from agentb.tls_context import shared_ssl_context
+
 console = Console()
 
 BANNER = """[bold yellow]
@@ -74,7 +76,7 @@ def resolve_url(url: Optional[str] = None) -> str:
 def check_reachability(url: str, timeout: int = 10) -> dict:
     """Check 1: Can we reach the server at all?"""
     try:
-        resp = httpx.get(f"{url}/health", timeout=timeout)
+        resp = httpx.get(f"{url}/health", timeout=timeout, verify=shared_ssl_context())
         resp.raise_for_status()
         return {"status": "PASS", "data": resp.json(), "latency_ms": resp.elapsed.total_seconds() * 1000}
     except httpx.ConnectError:
@@ -143,6 +145,7 @@ def check_context_query(url: str, agent_id: str, timeout: int = 15) -> dict:
             f"{url}/context",
             json={"prompt": "doctor diagnostic test", "agent_id": agent_id, "max_results": 1},
             timeout=timeout,
+            verify=shared_ssl_context(),
         )
         latency = (time.time() - start) * 1000
         resp.raise_for_status()
@@ -173,6 +176,7 @@ def check_ingest(url: str, timeout: int = 10) -> dict:
                 "agent_id": "_doctor_test",
             },
             timeout=timeout,
+            verify=shared_ssl_context(),
         )
         resp.raise_for_status()
         data = resp.json()

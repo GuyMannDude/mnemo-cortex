@@ -31,6 +31,18 @@
   the server builds it on first use. The one-shot requests in the CLI,
   doctor, watcher and refresher are unchanged. Certificate checks are unchanged (same `SSL_CERT_FILE` /
   `SSL_CERT_DIR` / certifi order as httpx's default), and so is every timeout.
+- **Client side, mostly Windows: every one-shot request from the CLI,
+  `doctor`, `health`, the session watcher and the refresher loaded the CA
+  certificate bundle again, about 0.2 s each (#7703).**
+  These calls (`httpx.get` / `httpx.post`) built a throwaway client and a new
+  TLS context every time; the session watcher paid it on every exchange it
+  posted to `/ingest`, for as long as it ran. All 24 of them now pass the
+  same shared TLS context as the server (above), built once per process on
+  first use: a `mnemo-cortex test` run that makes four requests loads the
+  bundle once. The helper lives in its own small module so the watcher and
+  refresher, which also run as plain scripts without the package installed,
+  can still load it. URLs, headers, timeouts, error handling and certificate
+  checks are unchanged.
 - **Host (Linux and macOS; off on Windows, see below): endpoints still
   crawled during a big transcript upload, about 0.27 s per `/health` on the
   live host after the #7605 fix (#7620).**

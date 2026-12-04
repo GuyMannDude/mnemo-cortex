@@ -182,21 +182,36 @@ def test_health_refresh_after_startup_builds_none(tmp_path, builds, sends, monke
 
 CLIENT_NAMES = {"AsyncClient", "Client"}
 EXCLUDED = {"mem0_bridge.py.retired-20260523"}  # retired, never imported
-# httpx.get / post / ... build a throwaway client (and context) per call. The
-# CLI, doctor, health, watcher and refresher still use them, off the server;
-# the files the server and the providers run must not.
+# httpx.get / post / ... build a throwaway client per call, and with it a fresh
+# SSL context unless verify= hands them the shared one (#7703).
 ONE_SHOT = {"get", "post", "put", "patch", "delete", "head", "options", "request", "stream"}
-SERVER_PATH = {"providers.py", "server.py", "jev_live.py"}
+ONE_SHOT_FILES = {"cli.py", "doctor.py", "health.py", "refresher.py", "watcher.py"}
 
 
-def _client_calls(tree):
+def _httpx_names(tree):
+    """Every name the module httpx is bound to in this file: `import httpx`
+    and `import httpx as hx`, at any depth (the CLI imports it inside
+    functions)."""
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names |= {a.asname or a.name for a in node.names if a.name == "httpx"}
+    return names
+
+
+def _httpx_calls(tree):
+    """(kind, call) for every httpx.<Client|AsyncClient|get|post|...>(...)
+    made through any name httpx is bound to."""
+    names = _httpx_names(tree)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         f = node.func
-        if isinstance(f, ast.Attribute) and f.attr in CLIENT_NAMES \
-                and isinstance(f.value, ast.Name) and f.value.id == "httpx":
-            yield node
+        if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in names:
+            if f.attr in CLIENT_NAMES:
+                yield "client", node
+            elif f.attr in ONE_SHOT:
+                yield "one_shot", node
 
 
 def _uses_shared(call):
@@ -208,35 +223,70 @@ def _uses_shared(call):
     return False
 
 
-def test_every_httpx_client_in_agentb_uses_the_shared_context():
-    """A 23rd client cannot slip in without verify=shared_ssl_context(), and
-    no one-shot httpx.get/post lands in a server-path file. Scans agentb/*.py;
-    the retired mem0 bridge is not a .py file and stays out."""
-    sites, bare, imported, one_shot = [], [], [], []
-    for path in sorted(AGENTB.glob("*.py")):
-        assert path.name not in EXCLUDED
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+def _scan(sources):
+    """sources: {file name: source text}. Returns the census and every breach."""
+    sites = {"client": [], "one_shot": []}
+    bare, imported = [], []
+    for name, text in sorted(sources.items()):
+        tree = ast.parse(text, filename=name)
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module == "httpx" \
-                    and any(a.name in CLIENT_NAMES for a in node.names):
-                imported.append(f"{path.name}:{node.lineno}")
-        if path.name in SERVER_PATH:
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
-                        and node.func.attr in ONE_SHOT and isinstance(node.func.value, ast.Name) \
-                        and node.func.value.id == "httpx":
-                    one_shot.append(f"{path.name}:{node.lineno}")
-        for call in _client_calls(tree):
-            sites.append(f"{path.name}:{call.lineno}")
+                    and any(a.name in CLIENT_NAMES | ONE_SHOT for a in node.names):
+                imported.append(f"{name}:{node.lineno}")
+        for kind, call in _httpx_calls(tree):
+            sites[kind].append(f"{name}:{call.lineno}")
             if not _uses_shared(call):
-                bare.append(f"{path.name}:{call.lineno}")
-    # Presence: the scan sees the known sites in all three files.
-    files = {s.split(":")[0] for s in sites}
-    assert {"providers.py", "server.py", "jev_live.py"} <= files, f"scan found sites only in {files}"
-    assert len(sites) >= 22, f"scan found {len(sites)} client sites, expected at least 22"
-    assert not imported, f"httpx client imported by name (the scan cannot see its calls): {imported}"
-    assert not bare, f"httpx clients without verify=shared_ssl_context(): {bare}"
-    assert not one_shot, f"one-shot httpx calls (a fresh SSL context each) on the server path: {one_shot}"
+                bare.append(f"{name}:{call.lineno}")
+    return sites, bare, imported
+
+
+def _agentb_sources():
+    out = {}
+    for path in sorted(AGENTB.glob("*.py")):
+        assert path.name not in EXCLUDED
+        out[path.name] = path.read_text(encoding="utf-8")
+    return out
+
+
+def test_every_httpx_client_in_agentb_uses_the_shared_context():
+    """A 23rd client or a 25th one-shot call cannot slip in without
+    verify=shared_ssl_context(), under httpx's own name or an alias. Scans
+    agentb/*.py; the retired mem0 bridge is not a .py file and stays out."""
+    sites, bare, imported = _scan(_agentb_sources())
+    # Presence: the scan sees the known sites in every file that has them.
+    files = {s.split(":")[0] for s in sites["client"]}
+    assert {"providers.py", "server.py", "jev_live.py"} <= files, f"client sites only in {files}"
+    assert len(sites["client"]) >= 22, f"scan found {len(sites['client'])} client sites, expected at least 22"
+    files = {s.split(":")[0] for s in sites["one_shot"]}
+    assert ONE_SHOT_FILES <= files, f"one-shot sites only in {files}"
+    assert len(sites["one_shot"]) >= 24, f"scan found {len(sites['one_shot'])} one-shot sites, expected at least 24"
+    assert not imported, f"httpx client or call imported by name (the scan cannot see its calls): {imported}"
+    assert not bare, f"httpx clients or one-shot calls without verify=shared_ssl_context(): {bare}"
+
+
+@pytest.mark.parametrize("src", [
+    "import httpx as hx\nhx.AsyncClient(timeout=1)\n",
+    "import httpx as hx\nhx.get('http://x')\n",
+    "def f():\n    import httpx as h2\n    return h2.post('http://x', verify=True)\n",
+    "import httpx\nhttpx.stream('GET', 'http://x')\n",
+    "from httpx import post\npost('http://x')\n",
+    "from httpx import Client as C\nC()\n",
+])
+def test_guard_catches_a_bare_site(src):
+    """Control: the guard can fail. Each snippet is one breach; the same
+    scan the real test runs must report it."""
+    _, bare, imported = _scan({"snippet.py": src})
+    assert bare or imported, f"guard missed: {src!r}"
+
+
+def test_guard_passes_a_shared_site():
+    """Control: the guard can pass, aliased or not."""
+    src = ("import httpx as hx\nimport httpx\n"
+           "hx.get('http://x', verify=shared_ssl_context())\n"
+           "httpx.AsyncClient(verify=shared_ssl_context())\n")
+    sites, bare, imported = _scan({"snippet.py": src})
+    assert len(sites["one_shot"]) == 1 and len(sites["client"]) == 1
+    assert not bare and not imported
 
 
 @pytest.mark.parametrize("env", [None, "SSL_CERT_FILE", "SSL_CERT_DIR"])
@@ -274,6 +324,7 @@ def test_import_builds_nothing_and_first_use_builds_once():
         "real = ssl.create_default_context\n"
         "ssl.create_default_context = lambda *a, **k: (n.append(1), real(*a, **k))[1]\n"
         "import agentb.providers as p, agentb.server, agentb.jev_live\n"
+        "import agentb.cli, agentb.doctor, agentb.health, agentb.watcher, agentb.refresher\n"
         "assert not n, f'import built {len(n)}'\n"
         "a = p.shared_ssl_context(); b = p.shared_ssl_context()\n"
         "assert a is b and len(n) == 1, len(n)\n"
@@ -284,3 +335,73 @@ def test_import_builds_nothing_and_first_use_builds_once():
                        capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stderr[-2000:]
     assert r.stdout.startswith("ok " + str(AGENTB)), r.stdout
+
+
+def test_cli_command_making_four_requests_builds_one_context():
+    """`mnemo-cortex test` makes four one-shot requests (health, ingest,
+    context, sessions). A fresh interpreter, real CLI, real httpx clients;
+    only the transport is faked, so nothing leaves the process."""
+    code = (
+        "import ssl, httpx\n"
+        "n = []\n"
+        "real = ssl.create_default_context\n"
+        "ssl.create_default_context = lambda *a, **k: (n.append(1), real(*a, **k))[1]\n"
+        "sent = []\n"
+        "def fake(self, request):\n"
+        "    sent.append(str(request.url))\n"
+        "    return httpx.Response(200, json={'status': 'ok', 'total_found': 0, 'hot': []})\n"
+        "httpx.HTTPTransport.handle_request = fake\n"
+        "import agentb.cli\n"
+        "agentb.cli.main(['test'], standalone_mode=False)\n"
+        "print('sent', len(sent), 'built', len(n), agentb.cli.__file__)\n"
+    )
+    r = subprocess.run([sys.executable, "-c", code], cwd=AGENTB.parent,
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr[-2000:]
+    last = r.stdout.strip().splitlines()[-1].split()
+    assert last[4].startswith(str(AGENTB)), r.stdout[-500:]
+    assert int(last[1]) == 4, f"the CLI sent {last[1]} requests, want 4: {r.stdout[-1500:]}"
+    assert int(last[3]) == 1, f"4 CLI requests built {last[3]} SSL contexts, want 1"
+
+
+def test_watcher_ingest_posts_build_at_most_one_context(builds, monkeypatch):
+    """The session watcher posts every exchange to /ingest, for as long as it
+    runs: the posts share one context."""
+    import agentb.watcher as watcher
+    sent = []
+
+    def fake(self, request):
+        sent.append(str(request.url))
+        return httpx.Response(200, json={"status": "ok"})
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", fake)
+    for i in range(3):
+        assert watcher.ingest_exchange(f"p{i}", f"r{i}")
+    assert watcher.check_mnemo_health()
+    assert len(sent) == 4, f"only {len(sent)} requests reached the fake"
+    assert len(builds) <= 1, f"4 watcher requests built {len(builds)} SSL contexts"
+
+
+@pytest.mark.parametrize("script", ["watcher.py", "refresher.py"])
+def test_scripts_find_the_helper_without_the_package(script):
+    """cli.py launches watcher.py and refresher.py by path, and the systemd
+    example runs watcher.py under /usr/bin/python3, where agentb may not be
+    installed. With the package unimportable, the script still loads and
+    still shares one context. The script's own folder is sys.path[0], as it
+    is when Python runs a file."""
+    code = (
+        "import sys, ssl\n"
+        f"sys.path.insert(0, {str(AGENTB)!r})\n"
+        "sys.modules['agentb'] = None\n"  # import agentb.* now raises ImportError
+        "n = []\n"
+        "real = ssl.create_default_context\n"
+        "ssl.create_default_context = lambda *a, **k: (n.append(1), real(*a, **k))[1]\n"
+        f"import {script[:-3]} as m\n"
+        "a = m.shared_ssl_context(); b = m.shared_ssl_context()\n"
+        "assert a is b and len(n) == 1, len(n)\n"
+        "print('ok', m.__file__)\n"
+    )
+    r = subprocess.run([sys.executable, "-c", code], cwd=AGENTB.parent,
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert r.stdout.startswith("ok " + str(AGENTB / script)), r.stdout

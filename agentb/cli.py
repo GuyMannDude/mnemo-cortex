@@ -70,6 +70,7 @@ BANNER = """[bold yellow]
 from agentb import __version__
 from agentb.doctor import doctor
 from agentb.health import health
+from agentb.tls_context import shared_ssl_context
 
 @click.group(invoke_without_command=True)
 @click.pass_context
@@ -424,7 +425,7 @@ def status():
     # Health check
     try:
         import httpx
-        resp = httpx.get("http://localhost:50001/health", timeout=5.0)
+        resp = httpx.get("http://localhost:50001/health", timeout=5.0, verify=shared_ssl_context())
         health = resp.json()
 
         status_color = {"ok": "green", "degraded": "yellow", "down": "red"}.get(health["status"], "red")
@@ -537,20 +538,21 @@ def test(agent):
     import httpx
 
     # Health
-    _test("Health check", lambda: httpx.get(f"{base}/health", timeout=5).json()["status"])
+    _test("Health check", lambda: httpx.get(f"{base}/health", timeout=5, verify=shared_ssl_context()).json()["status"])
 
     # Ingest
     _test("Ingest (live wire)", lambda: httpx.post(
         f"{base}/ingest",
         json={"prompt": "Test prompt from CLI", "response": "Test response", "agent_id": agent},
         timeout=5,
+        verify=shared_ssl_context(),
     ).json()["status"])
 
     # Context
-    _test("Context search", lambda: f"{httpx.post(f'{base}/context', json={'prompt': 'test', 'agent_id': agent}, timeout=10).json()['total_found']} chunks found")
+    _test("Context search", lambda: f"{httpx.post(f'{base}/context', json={'prompt': 'test', 'agent_id': agent}, timeout=10, verify=shared_ssl_context()).json()['total_found']} chunks found")
 
     # Sessions
-    _test("Session listing", lambda: f"{len(httpx.get(f'{base}/sessions', params={'agent_id': agent} if agent else {}, timeout=5).json().get('hot', []))} hot sessions")
+    _test("Session listing", lambda: f"{len(httpx.get(f'{base}/sessions', params={'agent_id': agent} if agent else {}, timeout=5, verify=shared_ssl_context()).json().get('hot', []))} hot sessions")
 
     console.print()
     if failed == 0:
@@ -677,7 +679,7 @@ def refresh(workspace, output, agent, watch_mode, interval, recent, foreground):
     import httpx
     mnemo_url = os.environ.get("MNEMO_URL", "http://localhost:50001")
     try:
-        health = httpx.get(f"{mnemo_url}/health", timeout=3).json()
+        health = httpx.get(f"{mnemo_url}/health", timeout=3, verify=shared_ssl_context()).json()
         if health.get("status") not in ("ok", "degraded"):
             console.print(f"[red]Mnemo server unhealthy at {mnemo_url}[/]")
             return
@@ -779,6 +781,7 @@ def _do_refresh(mnemo_url: str, agent_id: str, recent: int, output_path: Path) -
             f"{mnemo_url}/sessions/recent",
             params={"agent_id": agent_id, "n": recent},
             timeout=5,
+            verify=shared_ssl_context(),
         )
         if resp.status_code == 200:
             context_text = resp.json().get("context", "")
@@ -792,6 +795,7 @@ def _do_refresh(mnemo_url: str, agent_id: str, recent: int, output_path: Path) -
                 f"{mnemo_url}/context",
                 json={"prompt": "recent project status active tasks", "agent_id": agent_id, "max_results": 3},
                 timeout=8,
+                verify=shared_ssl_context(),
             )
             if resp.status_code == 200:
                 chunks = resp.json().get("chunks", [])
@@ -1417,7 +1421,7 @@ def _ledger_server_alive(config) -> bool:
         host = "localhost"
     url = f"http://{host}:{config.server.port}/health"
     try:
-        resp = httpx.get(url, timeout=5.0)
+        resp = httpx.get(url, timeout=5.0, verify=shared_ssl_context())
     except httpx.ConnectError:
         return False
     except Exception as exc:
@@ -1499,7 +1503,7 @@ def ledger_seal(agent, all_agents):
             # print red and the run continues.
             try:
                 resp = httpx.post(url, json={"agent_id": agent_id}, headers=headers,
-                                  timeout=httpx.Timeout(10.0, read=None))
+                                  timeout=httpx.Timeout(10.0, read=None), verify=shared_ssl_context())
             except httpx.HTTPError as exc:
                 console.print(f"  [red]{agent_id}: {type(exc).__name__}: {exc} — the server may still "
                               "finish this tenant; rerun `ledger verify` after[/]")
