@@ -8,10 +8,10 @@
   The upload is redacted in a worker thread, and each time the event loop
   needed the GIL back it waited out a full switch interval (5 ms), about 19
   times per `/health` call. `redact_text` now releases the GIL on purpose
-  (`time.sleep(0)`) at the start of every call off the event loop, so a
+  (`time.sleep(0)`) at the start of every non-empty call off the event loop, so a
   waiting thread gets it at once. On IGOR, during a 3 MB upload, `/health`
-  went from about 0.14 s to about 0.02 s per call; the upload takes about
-  20% longer. A thread that runs an event loop never yields, and what is
+  went from about 0.14 s to about 0.03 s per call (mean); the upload
+  takes about 20 to 25% longer. A thread that runs an event loop never yields, and what is
   redacted is unchanged (pinned by a test against the old output).
 - **Host: `/health` stalled for seconds during a big transcript upload (#7605).**
   Redaction of the upload runs in a worker thread that holds the GIL. The

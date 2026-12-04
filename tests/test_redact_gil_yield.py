@@ -46,7 +46,7 @@ SAMPLES = [
     "-----BEGIN " + "RSA PRIVATE KEY-----\n" + _PEM + "\n-----END " + "RSA PRIVATE KEY-----",
     "eyJ" + "hbGciOiJIUzI1NiJ9" + "." + "eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0" + "." + _B + _B[:11],
     "api_key = '" + _B + "'",
-    "set MNEMO_AUTH_" + "TOKEN=Zx9kQp3vTn8wRy2mLb6cHd4f then restart",
+    "set MNEMO_AUTH_" + "TOKEN=" + "Zx9kQp3v" + "Tn8wRy2mLb6cHd4f" + " then restart",
     "Cookie: sid=" + _B + "; theme=dark",
     "password=" + _B,
     '{"password": "' + _B + '"}',
@@ -71,15 +71,16 @@ def _corpus() -> bytes:
                                      {"type": "tool_use", "id": f"t{i}", "name": "Bash",
                                       "input": {s: 1, "password": s, "cmd": "echo " + s}}]}}))
         lines.append("not json " + s)
-    lines.append(json.dumps({"type": "user", "sessionId": sid, "uuid": "d",
-                             "message": {"content": "x"}, "token": "a", "token": "b"})
-                 .replace('"token": "a", ', '"token": "' + _B + '", '))
+    # A duplicated key (raw text: a dict literal would keep only one), so
+    # the parser's dropped-value path runs too.
+    lines.append('{"type":"user","sessionId":"' + sid + '","uuid":"d",'
+                 '"message":{"content":"x"},"token":"sk-' + _B + '","token":"b"}')
     return ("\n".join(lines) + "\n").encode()
 
 
 # sha256 of parse_transcript(_corpus()) lines + sorted counts on master
 # ea2f928, before the hand-off existed. If this moves, redaction output moved.
-MASTER_SHA = "2b027d9100f8a6ca7ff63e3a3dee6c98591ef1cc4fde0c7444427bdc5f1164c8"
+MASTER_SHA = "8d6d78b1a4359acb84bfb5a3337802d8fee3e12962de59a538593e9d180f8d54"
 
 
 def _fingerprint(p) -> str:
@@ -130,3 +131,14 @@ def test_redaction_on_an_event_loop_thread_never_yields(monkeypatch):
     asyncio.run(on_loop())
     assert len(calls) > 100
     assert yields == []
+
+
+def test_the_yield_is_sleep_zero(monkeypatch):
+    """A non-zero sleep can round up to a 15.6 ms timer tick on Windows:
+    tens of thousands of them would stall an upload for minutes."""
+    slept = []
+    monkeypatch.setattr(redact.time, "sleep", lambda s: slept.append(s))
+    t = threading.Thread(target=redact.redact_text, args=("password=" + _B,))
+    t.start()
+    t.join()
+    assert slept == [0]
