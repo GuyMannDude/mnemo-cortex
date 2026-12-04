@@ -4,7 +4,9 @@ Pluggable backends with circuit-breaker fallback chains.
 """
 
 import asyncio
+import functools
 import os
+import ssl
 import time
 import logging
 from abc import ABC, abstractmethod
@@ -15,6 +17,20 @@ import httpx
 from agentb.config import ProviderConfig, ResilientProviderConfig
 
 log = logging.getLogger("agentb.providers")
+
+
+@functools.cache
+def shared_ssl_context() -> ssl.SSLContext:
+    """The one TLS context every httpx client in agentb uses (verify=).
+
+    httpx builds a fresh context for every client it constructs, loading the
+    whole CA bundle synchronously ON the event loop: ~4 ms on Linux, ~200 ms
+    on the Windows host (#7667), on every provider call. This is the exact
+    call httpx makes for verify=True, so SSL_CERT_FILE / SSL_CERT_DIR /
+    certifi still decide the CA source, read once per process instead.
+    Built on first use; the server builds it at startup, before serving.
+    """
+    return httpx.create_ssl_context()
 
 
 class EmbeddingRefused(RuntimeError):
@@ -69,7 +85,7 @@ class _EmbedAlerter:
             log.error(f"[ALERT no-webhook] {msg}")
             return
         try:
-            async with httpx.AsyncClient(timeout=5.0) as c:
+            async with httpx.AsyncClient(timeout=5.0, verify=shared_ssl_context()) as c:
                 await c.post(url, json={"content": f"🚨 Mnemo embedder: {msg}"})
         except Exception as e:
             log.error(f"Discord embedder-alert post failed: {e}")
@@ -479,7 +495,7 @@ class OllamaReasoning(ReasoningProvider):
                    "options": {"temperature": 0.3, "num_predict": max_tokens}}
         if system:
             payload["system"] = system
-        async with httpx.AsyncClient(timeout=self.config.timeout) as client:
+        async with httpx.AsyncClient(timeout=self.config.timeout, verify=shared_ssl_context()) as client:
             resp = await client.post(f"{self.config.api_base}/api/generate", json=payload)
             resp.raise_for_status()
             data = resp.json()
@@ -488,7 +504,7 @@ class OllamaReasoning(ReasoningProvider):
     async def health_check(self) -> bool:
         import httpx
         try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
+            async with httpx.AsyncClient(timeout=5.0, verify=shared_ssl_context()) as client:
                 return (await client.get(f"{self.config.api_base}/api/tags")).status_code == 200
         except Exception:
             return False
@@ -506,7 +522,7 @@ class OllamaEmbedding(EmbeddingProvider):
     async def embed(self, text: str, *, task_type: str = "document") -> list[float]:
         import httpx
         payload_text = f"{_NOMIC_PREFIX[task_type]}{text}"
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=15.0, verify=shared_ssl_context()) as client:
             resp = await client.post(f"{self.config.api_base}/api/embed",
                                      json={"model": self.config.model, "input": payload_text})
             resp.raise_for_status()
@@ -516,7 +532,7 @@ class OllamaEmbedding(EmbeddingProvider):
     async def health_check(self) -> bool:
         import httpx
         try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
+            async with httpx.AsyncClient(timeout=5.0, verify=shared_ssl_context()) as client:
                 return (await client.get(f"{self.config.api_base}/api/tags")).status_code == 200
         except Exception:
             return False
@@ -533,7 +549,7 @@ class OpenAIReasoning(ReasoningProvider):
         if system:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
-        async with httpx.AsyncClient(timeout=self.config.timeout) as client:
+        async with httpx.AsyncClient(timeout=self.config.timeout, verify=shared_ssl_context()) as client:
             resp = await client.post(f"{self._url()}/chat/completions", headers=headers,
                                      json={"model": self.config.model, "messages": messages,
                                            "max_tokens": max_tokens, "temperature": 0.3})
@@ -544,7 +560,7 @@ class OpenAIReasoning(ReasoningProvider):
     async def health_check(self) -> bool:
         import httpx
         try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
+            async with httpx.AsyncClient(timeout=5.0, verify=shared_ssl_context()) as client:
                 return (await client.get(f"{self._url()}/models",
                                          headers={"Authorization": f"Bearer {self.config.api_key}"})).status_code == 200
         except Exception:
@@ -558,7 +574,7 @@ class OpenAIEmbedding(EmbeddingProvider):
     async def embed(self, text: str, *, task_type: str = "document") -> list[float]:
         import httpx
         headers = {"Authorization": f"Bearer {self.config.api_key}", "Content-Type": "application/json"}
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=15.0, verify=shared_ssl_context()) as client:
             resp = await client.post(f"{self._url()}/embeddings", headers=headers,
                                      json={"model": self.config.model, "input": text,
                                            **_dimensions_field(self.config)})
@@ -568,7 +584,7 @@ class OpenAIEmbedding(EmbeddingProvider):
     async def health_check(self) -> bool:
         import httpx
         try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
+            async with httpx.AsyncClient(timeout=5.0, verify=shared_ssl_context()) as client:
                 return (await client.get(f"{self._url()}/models",
                                          headers={"Authorization": f"Bearer {self.config.api_key}"})).status_code == 200
         except Exception:
@@ -585,7 +601,7 @@ class AnthropicReasoning(ReasoningProvider):
         if system:
             payload["system"] = system
         base = self.config.api_base or "https://api.anthropic.com/v1"
-        async with httpx.AsyncClient(timeout=self.config.timeout) as client:
+        async with httpx.AsyncClient(timeout=self.config.timeout, verify=shared_ssl_context()) as client:
             resp = await client.post(f"{base}/messages", json=payload, headers=headers)
             resp.raise_for_status()
             data = resp.json()
@@ -609,7 +625,7 @@ class AnthropicReasoning(ReasoningProvider):
             return False
         base = self.config.api_base or "https://api.anthropic.com/v1"
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=10.0, verify=shared_ssl_context()) as client:
                 resp = await client.get(
                     f"{base}/models",
                     headers={"x-api-key": self.config.api_key,
@@ -627,7 +643,7 @@ async def _google_auth_ok(config: ProviderConfig) -> bool:
         return False
     base = config.api_base or "https://generativelanguage.googleapis.com/v1beta"
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=10.0, verify=shared_ssl_context()) as client:
             resp = await client.get(f"{base}/models", params={"pageSize": 1},
                                     headers={"x-goog-api-key": config.api_key})
         return resp.status_code == 200
@@ -648,7 +664,7 @@ async def _openrouter_auth_ok(config: ProviderConfig) -> bool:
         return False
     base = config.api_base or "https://openrouter.ai/api/v1"
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=10.0, verify=shared_ssl_context()) as client:
             resp = await client.get(f"{base}/key",
                                     headers={"Authorization": f"Bearer {config.api_key}"})
         return resp.status_code == 200
@@ -667,7 +683,7 @@ class OpenRouterReasoning(ReasoningProvider):
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
         base = self.config.api_base or "https://openrouter.ai/api/v1"
-        async with httpx.AsyncClient(timeout=self.config.timeout) as client:
+        async with httpx.AsyncClient(timeout=self.config.timeout, verify=shared_ssl_context()) as client:
             resp = await client.post(f"{base}/chat/completions", headers=headers,
                                      json={"model": self.config.model, "messages": messages,
                                            "max_tokens": max_tokens, "temperature": 0.3})
@@ -684,7 +700,7 @@ class OpenRouterEmbedding(EmbeddingProvider):
         import httpx
         headers = {"Authorization": f"Bearer {self.config.api_key}", "Content-Type": "application/json"}
         base = self.config.api_base or "https://openrouter.ai/api/v1"
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=15.0, verify=shared_ssl_context()) as client:
             resp = await client.post(f"{base}/embeddings", headers=headers,
                                      json={"model": self.config.model, "input": text,
                                            **_dimensions_field(self.config)})
@@ -705,7 +721,7 @@ class GoogleReasoning(ReasoningProvider):
         payload = {"contents": [{"parts": [{"text": prompt}]}]}
         if system:
             payload["systemInstruction"] = {"parts": [{"text": system}]}
-        async with httpx.AsyncClient(timeout=self.config.timeout) as client:
+        async with httpx.AsyncClient(timeout=self.config.timeout, verify=shared_ssl_context()) as client:
             resp = await client.post(url, json=payload,
                                      headers={"x-goog-api-key": self.config.api_key})
             resp.raise_for_status()
@@ -736,7 +752,7 @@ class GoogleEmbedding(EmbeddingProvider):
         # in config to match the consumer's vec store width (e.g. 768 for nomic compat).
         if (od := self.config.extra.get("output_dimensionality")):
             payload["outputDimensionality"] = int(od)
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=15.0, verify=shared_ssl_context()) as client:
             resp = await client.post(url, json=payload,
                                      headers={"x-goog-api-key": self.config.api_key})
             resp.raise_for_status()
@@ -751,14 +767,14 @@ class HuggingFaceEmbedding(EmbeddingProvider):
     async def embed(self, text: str, *, task_type: str = "document") -> list[float]:
         import httpx
         if self.config.api_base:
-            async with httpx.AsyncClient(timeout=15.0) as client:
+            async with httpx.AsyncClient(timeout=15.0, verify=shared_ssl_context()) as client:
                 resp = await client.post(f"{self.config.api_base}/embed", json={"inputs": text})
                 resp.raise_for_status()
                 return _require_vector(resp.json()[0], self.label)
         else:
             headers = {"Authorization": f"Bearer {self.config.api_key}"}
             url = f"https://api-inference.huggingface.co/pipeline/feature-extraction/{self.config.model}"
-            async with httpx.AsyncClient(timeout=15.0) as client:
+            async with httpx.AsyncClient(timeout=15.0, verify=shared_ssl_context()) as client:
                 resp = await client.post(url, json={"inputs": text}, headers=headers)
                 resp.raise_for_status()
                 data = resp.json()
@@ -768,7 +784,7 @@ class HuggingFaceEmbedding(EmbeddingProvider):
         # Self-hosted TEI endpoint: probe /health (free). Hosted HF inference:
         # whoami-v2 validates the token without running a model. Fail closed.
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=10.0, verify=shared_ssl_context()) as client:
                 if self.config.api_base:
                     resp = await client.get(f"{self.config.api_base}/health")
                     return resp.status_code == 200

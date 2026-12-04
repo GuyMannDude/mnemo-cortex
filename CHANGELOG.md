@@ -16,6 +16,19 @@
   `/health` call instead). A probe that fails,
   raises or times out reports unhealthy; a provider going down shows within
   one refresh (at most 30 s plus two probe times).
+- **Host, mostly Windows: every provider call blocked the server for about
+  0.2 s while it loaded the CA certificate bundle (#7670).**
+  After the #7655 fix, the live Windows host still paused about 0.3 s every
+  30 s at idle (max 0.368 s in 346 `/health` calls), and once 2.08 s when a
+  refresh landed inside an upload. Each provider call (generate, embed,
+  health probe) built a new HTTP client, and each new client loaded the CA
+  bundle synchronously on the event loop: about 200 ms on that host (Python
+  3.12.10, httpx 0.28.1, OpenSSL 3.0.16: 195 to 203 ms per client, 190 to
+  219 ms for the TLS context alone), about 4 ms on Linux. All HTTP clients
+  now share one TLS context, built once per process: the server builds it at
+  startup before serving, and a CLI that never starts the server builds it
+  on first use. Certificate checks are unchanged (same `SSL_CERT_FILE` /
+  `SSL_CERT_DIR` / certifi order as httpx's default), and so is every timeout.
 - **Host (Linux and macOS; off on Windows, see below): endpoints still
   crawled during a big transcript upload, about 0.27 s per `/health` on the
   live host after the #7605 fix (#7620).**

@@ -31,6 +31,7 @@ from typing import Optional
 import httpx
 
 from agentb.classify import CLASSIFIABLE_CATEGORIES, DEFAULT_MAX_INPUT_CHARS
+from agentb.providers import shared_ssl_context
 from agentb.redact import redact_text
 
 log = logging.getLogger(__name__)
@@ -147,7 +148,8 @@ class JevShadow:
         self.max_in_flight = max_in_flight
         self.timeout = timeout
         self._client = httpx.AsyncClient(
-            headers={"Authorization": f"Bearer {key}"}, timeout=timeout, transport=transport)
+            headers={"Authorization": f"Bearer {key}"}, timeout=timeout, transport=transport,
+            verify=shared_ssl_context())
         self._in_flight = 0
         self._tasks: set[asyncio.Task] = set()
         # drops wait here and ride the next counter write: bumping the table

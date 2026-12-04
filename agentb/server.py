@@ -52,7 +52,7 @@ from agentb.config import (
     ExpansionConfig,
 )
 from agentb.providers import (PROBE_TIMEOUT_S, create_resilient_reasoning, create_resilient_embedding,
-                              probe_embedding_dim)
+                              probe_embedding_dim, shared_ssl_context)
 from agentb.cache import l3_scan, ContextChunk
 from agentb.fsutil import RecordLockTimeout, release_lock_files, update_record
 from agentb.ledger import forget_ledger, get_ledger, LedgerBroken
@@ -860,7 +860,7 @@ async def expand_query(prompt: str, cfg: ExpansionConfig, api_key: str, api_base
     }
     base = api_base or "https://openrouter.ai/api/v1"
     try:
-        async with httpx.AsyncClient(timeout=cfg.timeout_ms / 1000.0) as client:
+        async with httpx.AsyncClient(timeout=cfg.timeout_ms / 1000.0, verify=shared_ssl_context()) as client:
             resp = await client.post(f"{base}/chat/completions", headers=headers, json=body)
             resp.raise_for_status()
             # `content` can be null on a refused/tool-only completion — coerce to
@@ -1244,6 +1244,10 @@ def create_app(config: Optional[AgentBConfig] = None) -> FastAPI:
         # `python -m agentb.server`. Refuses to serve a non-loopback bind with
         # no auth unless server.allow_unauthenticated is set.
         assert_safe_auth_posture(config)
+        # The one TLS context every provider client shares: built here, before
+        # serving and before the first probe, so its CA-bundle load (~200 ms
+        # on Windows) never lands on a request or blocks a refresh.
+        shared_ssl_context()
         # A model whose vectors are not the index's size cannot save anything;
         # say so now in one line instead of a 500 on every save. The first
         # provider health probe runs alongside it under the same timeout, so
