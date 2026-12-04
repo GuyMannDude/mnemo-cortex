@@ -206,4 +206,10 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # A print must never end the seeding loop: on a cp1252 stdout (Windows
+    # pipe or log) the first arrow raised after its save, so every later fact
+    # was never seeded.
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:  # pythonw has no console streams
+            stream.reconfigure(errors="backslashreplace")
     sys.exit(main())

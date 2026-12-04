@@ -34,6 +34,17 @@
   use `errors="backslashreplace"`, so no character can make a print skip the
   offset save. A regression test runs the real script twice as a subprocess
   on a cp1252 stdout, once with a non-ASCII session id.
+- **seed-facts: on a Windows pipe or log file, seeding stopped after the
+  first held or overwritten fact (#7589).** `tools/seed-facts.py` prints an
+  arrow (`→`) after a save that a lock held or that overwrote a value, and a
+  box rule (`─`) under the totals; a cp1252 stdout cannot encode either. The
+  save was already sent, the print raised `UnicodeEncodeError`, and the loop
+  ended, so every later fact was never seeded (probed with the real script and
+  `PYTHONIOENCODING=cp1252`: 1 of 3 facts reached the server). stdout and
+  stderr now use `errors="backslashreplace"`, so the glyphs print as `→`
+  and `─` there and the loop runs to the end. A regression test runs the
+  real script as a subprocess against a stub `/facts` server on 127.0.0.1,
+  with a utf-8 control.
 
 ## v4.29.0 — catch-up release: default model off the retired gemini-2.5-flash; Cortex Stick schema 2 and resumable sync; a demoted memory stays demoted (2026-12-01)
 
