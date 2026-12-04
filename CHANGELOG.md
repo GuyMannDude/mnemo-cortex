@@ -3,6 +3,17 @@
 ## Unreleased
 
 ### Fixed
+- **Install: a fresh install on or after 2026-12-04 answered 500 to every
+  request.** `opentelemetry-api` 1.46.0, released that day, made the arguments
+  of `get_logger` keyword-only. FastAPI 0.165.x passes them by position in its
+  built-in telemetry, so each request died with `TypeError: get_logger() takes
+  1 positional argument` before it reached any handler. FastAPI pulls
+  `opentelemetry-api` in with no upper bound, so new installs got the broken
+  pair. `pyproject.toml` now caps `opentelemetry-api` below 1.46. Installs made
+  before that day are not affected. If you installed that day, upgrade from
+  this commit or run `pip install "opentelemetry-api<1.46"` in the server's
+  environment and restart it. The cap comes off when a FastAPI release works
+  with 1.46.
 - **Host: about once every 30 s one `/health` call waited 0.3 to 0.8 s for
   a provider probe (#7655).**
   `/health` ran the reasoning and embedding health probes (for OpenRouter a

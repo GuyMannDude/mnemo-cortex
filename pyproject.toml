@@ -30,6 +30,13 @@ dependencies = [
     # got pulled, but pin away from the malicious release as defense-in-depth.
     # Drop the != exclusion once PyPI yanks 0.136.3 or fastapi ships 0.136.4 clean.
     "fastapi>=0.115,!=0.136.3",
+    # opentelemetry-api 1.46.0 (2026-12-04) made get_logger's arguments after
+    # the first keyword-only. fastapi 0.165.x passes them by position in its
+    # built-in telemetry, so with 1.46 every request answers 500 (TypeError in
+    # fastapi/telemetry/_asgi.py). fastapi pulls opentelemetry-api in by itself
+    # with no upper bound, so the cap has to live here.
+    # Drop the cap once a fastapi release works with opentelemetry-api 1.46.
+    "opentelemetry-api<1.46",
     "starlette>=1.0.1",
     "uvicorn>=0.30",
     "pydantic>=2.8",
