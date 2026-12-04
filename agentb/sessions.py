@@ -398,6 +398,15 @@ class SessionManager:
 
         return "\n".join(lines)
 
+    def counts(self) -> dict:
+        """Hot/warm/cold session counts, same patterns as stats. Lists the
+        three dirs and stats nothing; /health calls it off the event loop."""
+        return {
+            "hot": sum(1 for _ in self.hot_dir.glob("*.jsonl")),
+            "warm": sum(1 for _ in self.warm_dir.glob("*.json")),
+            "cold": sum(1 for _ in self.cold_dir.glob("*.jsonl.gz")),
+        }
+
     @property
     def stats(self) -> dict:
         """Get session storage stats."""

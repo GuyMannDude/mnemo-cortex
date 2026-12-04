@@ -682,6 +682,10 @@ class BodySizeLimitMiddleware:
         await send({"type": "http.response.body", "body": body})
 
 
+# How often /health's session counts are refreshed (off the event loop).
+HEALTH_SESSIONS_REFRESH_S = 30
+
+
 def _log_maintenance_exit(task: "asyncio.Task") -> None:
     """Done-callback for the maintenance task: a silent death here used to
     stop archival/dreamer/Analyst/Muse until the next restart with no trace."""
@@ -1260,9 +1264,12 @@ def create_app(config: Optional[AgentBConfig] = None) -> FastAPI:
         startup_drain = asyncio.create_task(_startup_drain())
         drain_tasks.add(startup_drain)
         startup_drain.add_done_callback(drain_tasks.discard)
+        await refresh_session_counts()
+        counts_task = asyncio.create_task(session_counts_loop())
         try:
             yield
         finally:
+            counts_task.cancel()
             maintenance_task.cancel()
             # a drain writes the vec index: stop it before the stores close
             for task in list(drain_tasks):
@@ -1393,18 +1400,40 @@ def create_app(config: Optional[AgentBConfig] = None) -> FastAPI:
                 403, f"Token is scoped to agent '{pinned}'")
 
     # ── Health ──
+    # /health touches no disk on the event loop. While a big upload redacts in
+    # a worker thread holding the GIL, every glob/stat here waited for the GIL
+    # back, and /health took seconds (the 2026-12-03 watchdog kill). The
+    # session counts are refreshed off the loop; /health serves the last one.
+    session_counts = {"hot": 0, "warm": 0, "cold": 0}
+
+    def _count_sessions(sessions_list) -> dict:
+        total = {"hot": 0, "warm": 0, "cold": 0}
+        for sessions in sessions_list:
+            for tier, n in sessions.counts().items():
+                total[tier] += n
+        return total
+
+    async def refresh_session_counts():
+        # Snapshot on the loop: a request can add a tenant mid-count.
+        snapshot = [t["sessions"] for t in tenants._tenants.values()]
+        try:
+            session_counts.update(await asyncio.to_thread(_count_sessions, snapshot))
+        except Exception as e:  # keep the last counts; next refresh retries
+            log.warning(f"/health session count refresh failed: {e!r}")
+
+    async def session_counts_loop():
+        while True:
+            await asyncio.sleep(HEALTH_SESSIONS_REFRESH_S)
+            await refresh_session_counts()
+
     @app.get("/health", response_model=HealthResponse)
     async def health():
         r_ok = await reasoner.health_check()
         e_ok = await embedder.health_check()
-
-        # Aggregate session stats across all tenants
-        total_sessions = {"hot": 0, "warm": 0, "cold": 0}
-        for t in tenants._tenants.values():
-            s = t["sessions"].stats
-            total_sessions["hot"] += s["hot_sessions"]
-            total_sessions["warm"] += s["warm_sessions"]
-            total_sessions["cold"] += s["cold_sessions"]
+        total_sessions = dict(session_counts)
+        # The pause file is fresh on every call (it gates capture), so read it
+        # in a worker thread rather than cache it.
+        capture = await asyncio.to_thread(gate.status)
 
         return HealthResponse(
             status="ok" if (r_ok and e_ok) else ("degraded" if (r_ok or e_ok) else "down"),
@@ -1415,7 +1444,7 @@ def create_app(config: Optional[AgentBConfig] = None) -> FastAPI:
             agents_configured=list(config.agents.keys()) + tenants.active_tenants,
             default_persona=config.default_persona,
             sessions=total_sessions,
-            capture=gate.status(),
+            capture=capture,
         )
 
     # ── Context ──

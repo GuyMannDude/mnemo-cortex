@@ -3,6 +3,17 @@
 ## Unreleased
 
 ### Fixed
+- **Host: `/health` stalled for seconds during a big transcript upload (#7605).**
+  Redaction of the upload runs in a worker thread that holds the GIL. The
+  `/health` handler globbed and stat-ed every session file on the event loop,
+  and each of those calls waited for the GIL back, so `/health` took about
+  5 s at the hourly ship and, on 2026-12-03, long enough for the watchdog to
+  kill a busy, healthy host mid-upload. `/health` now does no disk work on
+  the event loop: the hot/warm/cold counts come from a value a background
+  task refreshes off the loop every 30 s (so they can be up to 30 s plus one
+  count old), and the capture-pause file is read in a worker thread. The
+  response shape is unchanged. A test fails if `/health` globs, lists or
+  stats anything on the event loop thread.
 - **Bridge: an auto-capture batch could be stored twice (#7525).** The bridge
   gave every request 10 s, but the server waits up to 30 s
   (`LOCK_DEADLINE_S`) for a record lock another process holds. A `/writeback`
