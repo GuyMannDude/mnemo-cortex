@@ -128,3 +128,55 @@ def test_health_shape_and_counts_follow_new_files(app_client):
             break
         time.sleep(0.05)
     assert sessions == {"hot": 4, "warm": 2, "cold": 3}
+
+
+def test_session_count_refresh_does_no_disk_work_on_the_event_loop(app_client, monkeypatch):
+    """The refresh runs every interval, outside any request: a refresh that
+    globs on the loop brings the stall back every 30 s with /health green."""
+    app, client = app_client
+    _fill(app.state.tenants.get()["sessions"], hot=5, warm=3, cold=2)
+    _handler_thread.clear()
+    client.get("/health")  # learn the loop thread (and warm up routing)
+    loop_thread = _handler_thread[0]
+
+    calls: list[tuple[int, str]] = []
+
+    def spy(name, real):
+        def wrapper(*a, **k):
+            calls.append((threading.get_ident(), name))
+            return real(*a, **k)
+        return wrapper
+
+    for name in ("scandir", "listdir", "stat", "lstat"):
+        monkeypatch.setattr(os, name, spy(f"os.{name}", getattr(os, name)))
+    monkeypatch.setattr(pathlib.Path, "glob", spy("Path.glob", pathlib.Path.glob))
+    # Armed across many 0.05 s refresh intervals, no request in flight.
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and sum(n == "Path.glob" for _, n in calls) < 30:
+        time.sleep(0.05)
+    monkeypatch.undo()
+
+    assert sum(n == "Path.glob" for _, n in calls) >= 30, "no refresh ran in the window"
+    on_loop = [name for tid, name in calls if tid == loop_thread]
+    assert on_loop == [], f"session count refresh touched disk on the event loop: {on_loop}"
+
+
+def test_first_health_after_start_carries_the_counts(tmp_path, monkeypatch):
+    """Files on disk before the app serves: the first /health already counts
+    them, without waiting a refresh interval."""
+    monkeypatch.setattr("agentb.server.HEALTH_SESSIONS_REFRESH_S", 3600, raising=False)
+    cfg = AgentBConfig(
+        reasoning=ResilientProviderConfig(primary=ProviderConfig(provider="ollama", model="x")),
+        embedding=ResilientProviderConfig(primary=ProviderConfig(provider="ollama", model="nomic-embed-text")),
+        cache=CacheConfig(), server=ServerConfig(host="127.0.0.1", port=50099),
+        data_dir=str(tmp_path),
+        classification=ClassificationConfig(enabled=False),
+        personas=dict(DEFAULT_PERSONAS),
+    )
+    with patch("agentb.server.create_resilient_embedding", return_value=FakeEmbedding()), \
+         patch("agentb.server.create_resilient_reasoning", return_value=FakeReasoning()):
+        from agentb.server import create_app
+        app = create_app(cfg)
+        _fill(app.state.tenants.get()["sessions"], hot=2, warm=1, cold=3)
+        with TestClient(app) as client:
+            assert client.get("/health").json()["sessions"] == {"hot": 2, "warm": 1, "cold": 3}
