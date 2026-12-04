@@ -29,7 +29,7 @@
   expansion, Jev) now shares one TLS context, built once per process: the
   server builds it at startup before serving, and a CLI that never starts
   the server builds it on first use. The one-shot requests in the CLI,
-  doctor, watcher and refresher are unchanged. Certificate checks are unchanged (same `SSL_CERT_FILE` /
+  doctor, health, watcher and refresher are covered by the next entry (#7703). Certificate checks are unchanged (same `SSL_CERT_FILE` /
   `SSL_CERT_DIR` / certifi order as httpx's default), and so is every timeout.
 - **Client side, mostly Windows: every one-shot request from the CLI,
   `doctor`, `health`, the session watcher and the refresher loaded the CA
