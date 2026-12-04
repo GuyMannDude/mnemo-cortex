@@ -6,13 +6,20 @@ switch interval, so /health crawled during uploads. These tests pin the
 hand-off RATE (one per redact_text call off the loop, none on a loop
 thread) by spying on the yield point, with no timing assert, and pin that
 the redaction output did not change.
+
+#7637: the hand-off is OFF on Windows (it measured slower on the live
+Windows host). Each rate test pins sys.platform, so the file passes on a
+real Windows box too.
 """
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import json
+import sys
 import threading
+
+import pytest
 
 import agentb.redact as redact
 import agentb.transcripts as transcripts
@@ -113,7 +120,9 @@ def _spy(monkeypatch):
     return yields, calls
 
 
-def test_walk_in_a_worker_thread_yields_once_per_redact_text_call(monkeypatch):
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_walk_in_a_worker_thread_yields_once_per_redact_text_call(monkeypatch, platform):
+    monkeypatch.setattr(sys, "platform", platform)
     yields, calls = _spy(monkeypatch)
     t = threading.Thread(target=parse_transcript, args=(_corpus(),))
     t.start()
@@ -122,7 +131,19 @@ def test_walk_in_a_worker_thread_yields_once_per_redact_text_call(monkeypatch):
     assert len(yields) == len(calls)
 
 
-def test_redaction_on_an_event_loop_thread_never_yields(monkeypatch):
+def test_walk_in_a_worker_thread_on_windows_never_yields(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    yields, calls = _spy(monkeypatch)
+    t = threading.Thread(target=parse_transcript, args=(_corpus(),))
+    t.start()
+    t.join()
+    assert len(calls) > 100
+    assert yields == []
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
+def test_redaction_on_an_event_loop_thread_never_yields(monkeypatch, platform):
+    monkeypatch.setattr(sys, "platform", platform)
     yields, calls = _spy(monkeypatch)
 
     async def on_loop():
@@ -136,6 +157,7 @@ def test_redaction_on_an_event_loop_thread_never_yields(monkeypatch):
 def test_the_yield_is_sleep_zero(monkeypatch):
     """A non-zero sleep can round up to a 15.6 ms timer tick on Windows:
     tens of thousands of them would stall an upload for minutes."""
+    monkeypatch.setattr(sys, "platform", "linux")
     slept = []
     monkeypatch.setattr(redact.time, "sleep", lambda s: slept.append(s))
     t = threading.Thread(target=redact.redact_text, args=("password=" + _B,))

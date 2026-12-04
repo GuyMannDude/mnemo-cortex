@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import sys
 import time
 
 # GIL hand-off (#7620). A big transcript upload is redacted in a worker
@@ -39,12 +40,19 @@ import time
 # /trajectory/save redact on the loop): there a hand-off would make the
 # loop wait for the worker, the wrong way round. No change to what is
 # redacted.
+# OFF on Windows (#7637). On the live Windows host (Python 3.12.10, switch
+# interval 5 ms), during a ~3 MB upload, /health got SLOWER with the
+# hand-off: mean 0.273 s, max 0.547 s without it; 0.607 s, 0.451 s, then a
+# run of 4.916 / 0.592 / 0.543 s with it; 0.249 s, max 0.296 s after the
+# rollback. Why Windows loses is not known. So on Windows (sys.platform
+# "win32", read at call time) there is no hand-off and the host stays at
+# the #7605 level; Linux and macOS keep it.
 def _yield_gil() -> None:
     time.sleep(0)    # releases the GIL so a waiting thread can take it
 
 
 def _maybe_yield() -> None:
-    if asyncio._get_running_loop() is None:
+    if sys.platform != "win32" and asyncio._get_running_loop() is None:
         _yield_gil()
 
 

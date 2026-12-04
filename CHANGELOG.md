@@ -13,6 +13,11 @@
   went from about 0.14 s to about 0.03 s per call (mean); the upload
   takes about 20 to 25% longer. A thread that runs an event loop never yields, and what is
   redacted is unchanged (pinned by a test against the old output).
+  **The hand-off is off on Windows (#7637):** on the live Windows host
+  (Python 3.12.10) it made `/health` slower during a ~3 MB upload, not
+  faster: mean 0.273 s (max 0.547 s) without it, against 0.607 s, 0.451 s
+  and then a run of 4.916 / 0.592 / 0.543 s with it. Why is not known yet.
+  Windows hosts stay at the #7605 level; Linux and macOS keep the hand-off.
 - **Host: `/health` stalled for seconds during a big transcript upload (#7605).**
   Redaction of the upload runs in a worker thread that holds the GIL. The
   `/health` handler globbed and stat-ed every session file on the event loop,
