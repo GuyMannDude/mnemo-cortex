@@ -11,9 +11,11 @@
   now run in a background task every 30 s, both at once, each capped at 8 s;
   `/health` returns the last result and makes no provider call. The first
   probe runs before the server serves, alongside the startup embedding check
-  and under the same 8 s cap, so start is no slower. A probe that fails,
+  and under the same 8 s cap, so start stays within that cap (a slow remote
+  provider can now hold start up to 8 s, where it used to hold the first
+  `/health` call instead). A probe that fails,
   raises or times out reports unhealthy; a provider going down shows within
-  one refresh (30 s plus the probe).
+  one refresh (at most 30 s plus two probe times).
 - **Host (Linux and macOS; off on Windows, see below): endpoints still
   crawled during a big transcript upload, about 0.27 s per `/health` on the
   live host after the #7605 fix (#7620).**

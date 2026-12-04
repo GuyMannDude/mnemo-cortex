@@ -5,8 +5,8 @@ bool(api_key) — a non-empty key string, never an actual auth check. So /health
 reported `reasoning healthy/openrouter` while every real call 401'd and silently
 failed over to ollama, and a transient 401 looked like a dead key for hours
 (Session 73 incident). The fix hits the credit-free /key endpoint (200 == valid),
-TTL-cached in the Resilient wrappers so unauthenticated /health polling doesn't
-hammer OpenRouter.
+probed on a 30 s server timer, never inside /health, so unauthenticated /health
+polling doesn't hammer OpenRouter.
 """
 from __future__ import annotations
 

@@ -1247,7 +1247,7 @@ def create_app(config: Optional[AgentBConfig] = None) -> FastAPI:
         # A model whose vectors are not the index's size cannot save anything;
         # say so now in one line instead of a 500 on every save. The first
         # provider health probe runs alongside it under the same timeout, so
-        # it adds nothing to the startup budget (PROBE_TIMEOUT_S).
+        # start stays within the PROBE_TIMEOUT_S budget.
         problem, _ = await asyncio.gather(probe_embedding_dim(embedder),
                                           refresh_provider_health())
         if problem:
