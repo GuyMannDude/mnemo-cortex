@@ -20,6 +20,8 @@ from typing import Optional
 import click
 import httpx
 
+from agentb.tls_context import shared_ssl_context
+
 # ─────────────────────────────────────────────
 #  URL resolution (shared with doctor.py)
 # ─────────────────────────────────────────────
@@ -55,7 +57,7 @@ def _resolve_url(url: Optional[str] = None) -> str:
 def check_api_server(url: str, timeout: int = 10) -> dict:
     """Core: API server reachability + version + memory count."""
     try:
-        resp = httpx.get(f"{url}/health", timeout=timeout)
+        resp = httpx.get(f"{url}/health", timeout=timeout, verify=shared_ssl_context())
         resp.raise_for_status()
         h = resp.json()
         status = h.get("status", "unknown")
@@ -83,7 +85,7 @@ def check_database(url: str, health_data: dict, timeout: int = 10) -> dict:
     """Core: Database accessible. Uses /sessions if available, falls back to health data."""
     # Try /sessions endpoint first (v2 server)
     try:
-        resp = httpx.get(f"{url}/sessions", timeout=timeout)
+        resp = httpx.get(f"{url}/sessions", timeout=timeout, verify=shared_ssl_context())
         if resp.status_code == 200:
             data = resp.json()
             hot = len(data.get("hot", []))
@@ -141,7 +143,7 @@ def discover_agents(url: str, health: dict, mcp_paths: tuple = (), timeout: int 
 
     # From sessions endpoint (v2 server)
     try:
-        resp = httpx.get(f"{url}/sessions", timeout=timeout)
+        resp = httpx.get(f"{url}/sessions", timeout=timeout, verify=shared_ssl_context())
         if resp.status_code == 200:
             data = resp.json()
             for tier in ("hot", "warm", "cold"):
@@ -176,6 +178,7 @@ def discover_agents(url: str, health: dict, mcp_paths: tuple = (), timeout: int 
                     f"{url}/context",
                     json={"prompt": "probe", "agent_id": candidate, "max_results": 1},
                     timeout=5,
+                    verify=shared_ssl_context(),
                 )
                 if resp.status_code == 200:
                     data = resp.json()
@@ -201,6 +204,7 @@ def check_agent_recall(url: str, agent_id: str, timeout: int = 15) -> dict:
             f"{url}/context",
             json={"prompt": "health check verification", "agent_id": agent_id, "max_results": 5},
             timeout=timeout,
+            verify=shared_ssl_context(),
         )
         latency = (time.time() - start) * 1000
         resp.raise_for_status()
@@ -430,7 +434,7 @@ def health(url, as_json, agents_only, services_only, quiet, mcp_paths, timeout):
     else:
         # Need health data for agent discovery even in filtered mode
         try:
-            resp = httpx.get(f"{target}/health", timeout=timeout)
+            resp = httpx.get(f"{target}/health", timeout=timeout, verify=shared_ssl_context())
             health_data = resp.json()
         except Exception:
             health_data = {}

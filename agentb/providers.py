@@ -4,9 +4,7 @@ Pluggable backends with circuit-breaker fallback chains.
 """
 
 import asyncio
-import functools
 import os
-import ssl
 import time
 import logging
 from abc import ABC, abstractmethod
@@ -15,24 +13,9 @@ from typing import Optional
 import httpx
 
 from agentb.config import ProviderConfig, ResilientProviderConfig
+from agentb.tls_context import shared_ssl_context  # re-exported: server, jev_live, tests
 
 log = logging.getLogger("agentb.providers")
-
-
-@functools.cache
-def shared_ssl_context() -> ssl.SSLContext:
-    """The one TLS context every httpx client agentb constructs passes as
-    verify= (providers, server, Jev). One-shot httpx.get/post in the CLI,
-    doctor, health, watcher and refresher still build their own.
-
-    httpx builds a fresh context for every client it constructs, loading the
-    whole CA bundle synchronously ON the event loop: ~4 ms on Linux, ~200 ms
-    on the Windows host (#7667), on every provider call. This is the exact
-    call httpx makes for verify=True, so SSL_CERT_FILE / SSL_CERT_DIR /
-    certifi still decide the CA source, read once per process instead.
-    Built on first use; the server builds it at startup, before serving.
-    """
-    return httpx.create_ssl_context()
 
 
 class EmbeddingRefused(RuntimeError):
