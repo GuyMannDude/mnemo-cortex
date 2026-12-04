@@ -24,10 +24,12 @@
   health probe) built a new HTTP client, and each new client loaded the CA
   bundle synchronously on the event loop: about 200 ms on that host (Python
   3.12.10, httpx 0.28.1, OpenSSL 3.0.16: 195 to 203 ms per client, 190 to
-  219 ms for the TLS context alone), about 4 ms on Linux. All HTTP clients
-  now share one TLS context, built once per process: the server builds it at
-  startup before serving, and a CLI that never starts the server builds it
-  on first use. Certificate checks are unchanged (same `SSL_CERT_FILE` /
+  219 ms for the TLS context alone), about 4 ms on Linux. Every HTTP client
+  the server and the providers build (generate, embed, health probes, query
+  expansion, Jev) now shares one TLS context, built once per process: the
+  server builds it at startup before serving, and a CLI that never starts
+  the server builds it on first use. The one-shot requests in the CLI,
+  doctor, watcher and refresher are unchanged. Certificate checks are unchanged (same `SSL_CERT_FILE` /
   `SSL_CERT_DIR` / certifi order as httpx's default), and so is every timeout.
 - **Host (Linux and macOS; off on Windows, see below): endpoints still
   crawled during a big transcript upload, about 0.27 s per `/health` on the

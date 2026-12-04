@@ -21,7 +21,9 @@ log = logging.getLogger("agentb.providers")
 
 @functools.cache
 def shared_ssl_context() -> ssl.SSLContext:
-    """The one TLS context every httpx client in agentb uses (verify=).
+    """The one TLS context every httpx client agentb constructs passes as
+    verify= (providers, server, Jev). One-shot httpx.get/post in the CLI,
+    doctor, health, watcher and refresher still build their own.
 
     httpx builds a fresh context for every client it constructs, loading the
     whole CA bundle synchronously ON the event loop: ~4 ms on Linux, ~200 ms

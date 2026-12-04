@@ -182,6 +182,11 @@ def test_health_refresh_after_startup_builds_none(tmp_path, builds, sends, monke
 
 CLIENT_NAMES = {"AsyncClient", "Client"}
 EXCLUDED = {"mem0_bridge.py.retired-20260523"}  # retired, never imported
+# httpx.get / post / ... build a throwaway client (and context) per call. The
+# CLI, doctor, health, watcher and refresher still use them, off the server;
+# the files the server and the providers run must not.
+ONE_SHOT = {"get", "post", "put", "patch", "delete", "head", "options", "request", "stream"}
+SERVER_PATH = {"providers.py", "server.py", "jev_live.py"}
 
 
 def _client_calls(tree):
@@ -204,9 +209,10 @@ def _uses_shared(call):
 
 
 def test_every_httpx_client_in_agentb_uses_the_shared_context():
-    """A 21st call site cannot slip in without verify=shared_ssl_context().
-    Scans agentb/*.py; the retired mem0 bridge is not a .py file and stays out."""
-    sites, bare, imported = [], [], []
+    """A 23rd client cannot slip in without verify=shared_ssl_context(), and
+    no one-shot httpx.get/post lands in a server-path file. Scans agentb/*.py;
+    the retired mem0 bridge is not a .py file and stays out."""
+    sites, bare, imported, one_shot = [], [], [], []
     for path in sorted(AGENTB.glob("*.py")):
         assert path.name not in EXCLUDED
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -214,6 +220,12 @@ def test_every_httpx_client_in_agentb_uses_the_shared_context():
             if isinstance(node, ast.ImportFrom) and node.module == "httpx" \
                     and any(a.name in CLIENT_NAMES for a in node.names):
                 imported.append(f"{path.name}:{node.lineno}")
+        if path.name in SERVER_PATH:
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                        and node.func.attr in ONE_SHOT and isinstance(node.func.value, ast.Name) \
+                        and node.func.value.id == "httpx":
+                    one_shot.append(f"{path.name}:{node.lineno}")
         for call in _client_calls(tree):
             sites.append(f"{path.name}:{call.lineno}")
             if not _uses_shared(call):
@@ -224,6 +236,32 @@ def test_every_httpx_client_in_agentb_uses_the_shared_context():
     assert len(sites) >= 22, f"scan found {len(sites)} client sites, expected at least 22"
     assert not imported, f"httpx client imported by name (the scan cannot see its calls): {imported}"
     assert not bare, f"httpx clients without verify=shared_ssl_context(): {bare}"
+    assert not one_shot, f"one-shot httpx calls (a fresh SSL context each) on the server path: {one_shot}"
+
+
+@pytest.mark.parametrize("env", [None, "SSL_CERT_FILE", "SSL_CERT_DIR"])
+def test_ca_source_is_httpx_default_order(env, monkeypatch, tmp_path):
+    """Same CA source as httpx's own verify=True: SSL_CERT_FILE, then
+    SSL_CERT_DIR, then certifi. Never the OS store, never unverified."""
+    import certifi
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    want = {None: {"cafile": certifi.where()},
+            "SSL_CERT_FILE": {"cafile": certifi.where()},
+            "SSL_CERT_DIR": {"capath": str(tmp_path)}}[env]
+    if env:
+        monkeypatch.setenv(env, next(iter(want.values())))
+    seen = []
+    real = ssl.create_default_context
+    monkeypatch.setattr(ssl, "create_default_context",
+                        lambda *a, **k: (seen.append((a, k)), real(*a, **k))[1])
+    _clear_cache()
+    try:
+        ctx = providers.shared_ssl_context()
+    finally:
+        _clear_cache()
+    assert seen == [((), want)], f"CA source {seen}, want {want}"
+    assert ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname
 
 
 def test_import_builds_nothing_and_first_use_builds_once():
