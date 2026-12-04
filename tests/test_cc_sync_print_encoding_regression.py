@@ -80,6 +80,7 @@ def test_a_non_ascii_character_reaching_a_print_cannot_skip_the_offset_save(serv
     # The session id (the file stem) is printed; U+2713 is not in cp1252.
     t1, t2, (ids1, off1), ids2, jsonl = _two_ticks(server, "\u2713\u2713-session-1", "cp1252")
     tail = t1.stderr.decode("utf-8", "replace")[-600:]
+    assert t1.returncode == 0, f"tick 1 rc {t1.returncode}: {tail}"
     assert len(ids1) == 1, f"tick 1 stored {ids1}: {tail}"
     assert off1 == jsonl.stat().st_size, f"tick 1 offset {off1}: {tail}"
     assert b"posted" not in t2.stdout, t2.stdout

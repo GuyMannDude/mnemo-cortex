@@ -89,7 +89,7 @@ The hooks above require Claude Code to run the writeback manually at session end
    ```bash
    python3 integrations/claude-code/mnemo-cc-sync.py --force
    ```
-   Expected output: `[cc-sync] posted N msgs → memory_id=<id>`.
+   Expected output: `[cc-sync] posted N msgs -> memory_id=<id>`.
 
 3. Verify the memory landed:
    ```bash
