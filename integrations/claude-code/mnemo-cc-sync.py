@@ -597,7 +597,7 @@ def sync_file(jsonl: Path, entry: dict, force: bool, state: dict | None = None,
         "last_memory_id": result.get("memory_id", ""),
     })
     print(f"[cc-sync] posted {len(messages)} msgs from {session_id[:8]} "
-          f"→ memory_id={result.get('memory_id', '?')}")
+          f"-> memory_id={result.get('memory_id', '?')}")
     return True, False
 
 
@@ -676,5 +676,11 @@ def main(force: bool = False) -> int:
 
 
 if __name__ == "__main__":
+    # A print must never crash a tick: on a cp1252 stdout (Windows pipe or log)
+    # a character it cannot encode raised after the write landed and before
+    # the offset save, so the next tick sent the batch again.
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:  # pythonw has no console streams
+            stream.reconfigure(errors="backslashreplace")
     force = "--force" in sys.argv
     sys.exit(main(force=force))

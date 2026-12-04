@@ -25,6 +25,15 @@
   15 s. A test fails if the write timeout is not above the lock deadline, and
   a regression test runs the sync's real `main()` twice on a real server with
   a short injected deadline.
+- **cc-sync: on a Windows pipe or log file, every batch was stored again each
+  tick (#7554).** The success line printed an arrow (`→`) that a cp1252
+  stdout cannot encode. The write was already stored, the print raised, and
+  the offset was never saved, so the next tick sent the same batch again
+  (probed with the real script and `PYTHONIOENCODING=cp1252`: 2 copies after
+  two ticks, rc 1 both times). The line now prints `->`, and stdout and stderr
+  use `errors="backslashreplace"`, so no character can make a print skip the
+  offset save. A regression test runs the real script twice as a subprocess
+  on a cp1252 stdout, once with a non-ASCII session id.
 
 ## v4.29.0 — catch-up release: default model off the retired gemini-2.5-flash; Cortex Stick schema 2 and resumable sync; a demoted memory stays demoted (2026-12-01)
 
