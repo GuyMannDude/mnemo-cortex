@@ -1245,6 +1245,8 @@ def create_app(config: Optional[AgentBConfig] = None) -> FastAPI:
         # say so now in one line instead of a 500 on every save.
         if (problem := await probe_embedding_dim(embedder)):
             raise RuntimeError(f"Refusing to start: {problem}")
+        # First /health counts before serving; before any task needs cleanup.
+        await refresh_session_counts()
         log.info(f"⚡ Mnemo Cortex v{__version__} — I remember everything so your agent doesn't have to.")
         log.info(f"  Reasoning: {reasoner.status}")
         log.info(f"  Embedding: {embedder.status}")
@@ -1264,7 +1266,6 @@ def create_app(config: Optional[AgentBConfig] = None) -> FastAPI:
         startup_drain = asyncio.create_task(_startup_drain())
         drain_tasks.add(startup_drain)
         startup_drain.add_done_callback(drain_tasks.discard)
-        await refresh_session_counts()
         counts_task = asyncio.create_task(session_counts_loop())
         try:
             yield
@@ -1278,6 +1279,8 @@ def create_app(config: Optional[AgentBConfig] = None) -> FastAPI:
             try:
                 with suppress(asyncio.CancelledError):
                     await maintenance_task
+                with suppress(asyncio.CancelledError):
+                    await counts_task
                 # 4.25.2: a thread cannot be cancelled; give a running sweep
                 # a short grace, then say so rather than hang silently.
                 if not reprocess_task.done():
