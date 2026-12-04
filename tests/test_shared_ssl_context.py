@@ -244,17 +244,21 @@ def _scan(sources):
 
 def _agentb_sources():
     out = {}
-    for path in sorted(AGENTB.glob("*.py")):
+    # rglob: sub-packages (agentb/recall today) are held to the same rule.
+    for path in sorted(AGENTB.rglob("*.py")):
         assert path.name not in EXCLUDED
-        out[path.name] = path.read_text(encoding="utf-8")
+        out[path.relative_to(AGENTB).as_posix()] = path.read_text(encoding="utf-8")
     return out
 
 
 def test_every_httpx_client_in_agentb_uses_the_shared_context():
     """A 23rd client or a 25th one-shot call cannot slip in without
     verify=shared_ssl_context(), under httpx's own name or an alias. Scans
-    agentb/*.py; the retired mem0 bridge is not a .py file and stays out."""
-    sites, bare, imported = _scan(_agentb_sources())
+    every .py under agentb/, sub-packages included; the retired mem0 bridge is not a .py file and stays out."""
+    sources = _agentb_sources()
+    # Presence: the scan reaches below the top folder.
+    assert any("/" in name for name in sources), "scan saw no file in a sub-package of agentb"
+    sites, bare, imported = _scan(sources)
     # Presence: the scan sees the known sites in every file that has them.
     files = {s.split(":")[0] for s in sites["client"]}
     assert {"providers.py", "server.py", "jev_live.py"} <= files, f"client sites only in {files}"
