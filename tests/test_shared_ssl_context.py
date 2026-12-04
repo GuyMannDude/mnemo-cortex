@@ -180,7 +180,9 @@ def test_health_refresh_after_startup_builds_none(tmp_path, builds, sends, monke
     assert refresh_builds == 0, f"{refresh_probes} refresh probes built {refresh_builds} SSL contexts"
 
 
-CLIENT_NAMES = {"AsyncClient", "Client"}
+# A transport builds its own SSL context and a client handed one ignores its
+# own verify=, so a transport is held to the same rule as a client.
+CLIENT_NAMES = {"AsyncClient", "Client", "HTTPTransport", "AsyncHTTPTransport"}
 EXCLUDED = {"mem0_bridge.py.retired-20260523"}  # retired, never imported
 # httpx.get / post / ... build a throwaway client per call, and with it a fresh
 # SSL context unless verify= hands them the shared one (#7703).
@@ -271,6 +273,7 @@ def test_every_httpx_client_in_agentb_uses_the_shared_context():
     "import httpx\nhttpx.stream('GET', 'http://x')\n",
     "from httpx import post\npost('http://x')\n",
     "from httpx import Client as C\nC()\n",
+    "import httpx\nhttpx.AsyncClient(verify=shared_ssl_context(), transport=httpx.AsyncHTTPTransport(retries=2))\n",
 ])
 def test_guard_catches_a_bare_site(src):
     """Control: the guard can fail. Each snippet is one breach; the same
@@ -379,7 +382,7 @@ def test_watcher_ingest_posts_build_at_most_one_context(builds, monkeypatch):
         assert watcher.ingest_exchange(f"p{i}", f"r{i}")
     assert watcher.check_mnemo_health()
     assert len(sent) == 4, f"only {len(sent)} requests reached the fake"
-    assert len(builds) <= 1, f"4 watcher requests built {len(builds)} SSL contexts"
+    assert len(builds) == 1, f"4 watcher requests built {len(builds)} SSL contexts, want 1"
 
 
 @pytest.mark.parametrize("script", ["watcher.py", "refresher.py"])
