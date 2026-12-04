@@ -1,0 +1,132 @@
+"""#7620: the redaction walk hands the GIL over on purpose.
+
+A big transcript upload is redacted in a worker thread. Without a
+deliberate hand-off every GIL request from the event loop waits out a full
+switch interval, so /health crawled during uploads. These tests pin the
+hand-off RATE (one per redact_text call off the loop, none on a loop
+thread) by spying on the yield point, with no timing assert, and pin that
+the redaction output did not change.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import threading
+
+import agentb.redact as redact
+import agentb.transcripts as transcripts
+from agentb.transcripts import parse_transcript
+
+_B = "AbCdEfGh" + "IjKlMnOp" + "QrStUvWx" + "Yz012345"
+_HEX = "9f86" + "d081" + "884c" + "7d65" + "9a2f" + "eaa0" + "c55a" + "d015"
+_PEM = "MIIEow" + "IBAAKCAQEA" + _B * 2
+
+# One synthetic sample per pattern kind (assembled at runtime so no
+# key-shaped literal sits in the file).
+SAMPLES = [
+    "sk-or-" + "v1-" + _HEX + _HEX,
+    "sk-ant-" + "api03-" + _B + "_-" + _B[:8],
+    "sk-ant-" + "admin01-" + _B + _B,
+    "sk-proj-" + _B,
+    "sk-" + _B,
+    "ghp_" + _B + "6789",
+    "github_pat_" + "11ABCDEFG0_" + _B + _B[:10],
+    "AKIA" + "IOSFODNN" + "7EXAMPLE",
+    "AIza" + "SyA-" + _B + "9",
+    "ya29." + _B + _B,
+    "xoxb-" + "1234567890-" + "1234567890123-" + _B[:16],
+    "https://hooks.slack.com/" + "services/T0000AAAA/B0000BBBB/" + _B[:24],
+    "https://discord.com/api/" + "webhooks/123456789012345678/" + _B + _B,
+    "sk_live_" + _B,
+    "tskey-" + "auth-" + "kFGiAS5CNTRL-" + _B[:16],
+    "hf_" + _B + "6789",
+    "npm_" + _B + "6789",
+    "shpat_" + _HEX,
+    "-----BEGIN " + "RSA PRIVATE KEY-----\n" + _PEM + "\n-----END " + "RSA PRIVATE KEY-----",
+    "eyJ" + "hbGciOiJIUzI1NiJ9" + "." + "eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0" + "." + _B + _B[:11],
+    "api_key = '" + _B + "'",
+    "set MNEMO_AUTH_" + "TOKEN=Zx9kQp3vTn8wRy2mLb6cHd4f then restart",
+    "Cookie: sid=" + _B + "; theme=dark",
+    "password=" + _B,
+    '{"password": "' + _B + '"}',
+    "postgres://mnemo:" + "sup3rs3cret@db.internal/cortex",
+    "Authorization: Bearer " + _B,
+    "connect(host=h, password=pw_var1, port=5432)",
+    'x = "' + "_KEY: " + _B + '"',
+    "AIzaSy" + "Ab12Cd34Ef",
+    "sk-ant-" + "api03-" + "Ab12Cd34Ef",
+    "sk-ant-" + "api03-" + _B[:16] + " " + _B[16:] + _B,      # split key
+]
+
+
+def _corpus() -> bytes:
+    sid = "0f8fad5b-d9cb-469f-a165-70867728950e"
+    lines = []
+    for i, s in enumerate(SAMPLES):
+        lines.append(json.dumps({"type": "user", "sessionId": sid, "uuid": f"u{i}",
+                                 "message": {"role": "user", "content": "note " + s}}))
+        lines.append(json.dumps({"type": "assistant", "sessionId": sid, "uuid": f"a{i}",
+                                 "message": {"role": "assistant", "content": [
+                                     {"type": "tool_use", "id": f"t{i}", "name": "Bash",
+                                      "input": {s: 1, "password": s, "cmd": "echo " + s}}]}}))
+        lines.append("not json " + s)
+    lines.append(json.dumps({"type": "user", "sessionId": sid, "uuid": "d",
+                             "message": {"content": "x"}, "token": "a", "token": "b"})
+                 .replace('"token": "a", ', '"token": "' + _B + '", '))
+    return ("\n".join(lines) + "\n").encode()
+
+
+# sha256 of parse_transcript(_corpus()) lines + sorted counts on master
+# ea2f928, before the hand-off existed. If this moves, redaction output moved.
+MASTER_SHA = "2b027d9100f8a6ca7ff63e3a3dee6c98591ef1cc4fde0c7444427bdc5f1164c8"
+
+
+def _fingerprint(p) -> str:
+    blob = json.dumps({"lines": p.lines, "counts": sorted(p.redactions.items())},
+                      ensure_ascii=False)
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def test_corpus_hits_every_pattern_kind():
+    p = parse_transcript(_corpus())
+    kinds = {k for k, _ in redact.SECRET_PATTERNS} | {"credential-field"}
+    assert kinds <= set(p.redactions), sorted(kinds - set(p.redactions))
+
+
+def test_redaction_output_identical_to_master():
+    assert _fingerprint(parse_transcript(_corpus())) == MASTER_SHA
+
+
+def _spy(monkeypatch):
+    yields, calls = [], []
+    monkeypatch.setattr(redact, "_yield_gil", lambda: yields.append(1))
+    real = redact.redact_text
+
+    def counting(text):
+        if text:
+            calls.append(1)
+        return real(text)
+    monkeypatch.setattr(redact, "redact_text", counting)
+    monkeypatch.setattr(transcripts, "redact_text", counting)
+    return yields, calls
+
+
+def test_walk_in_a_worker_thread_yields_once_per_redact_text_call(monkeypatch):
+    yields, calls = _spy(monkeypatch)
+    t = threading.Thread(target=parse_transcript, args=(_corpus(),))
+    t.start()
+    t.join()
+    assert len(calls) > 100
+    assert len(yields) == len(calls)
+
+
+def test_redaction_on_an_event_loop_thread_never_yields(monkeypatch):
+    yields, calls = _spy(monkeypatch)
+
+    async def on_loop():
+        parse_transcript(_corpus())
+        redact.redact_text("password=" + _B)
+    asyncio.run(on_loop())
+    assert len(calls) > 100
+    assert yields == []

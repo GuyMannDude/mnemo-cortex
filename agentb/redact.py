@@ -22,7 +22,31 @@ what category of secret was removed without leaking entropy.
 """
 from __future__ import annotations
 
+import asyncio
 import re
+import time
+
+# GIL hand-off (#7620). A big transcript upload is redacted in a worker
+# thread: tens of thousands of redact_text calls in a row. Without a
+# deliberate hand-off, every GIL request from the event loop waits out a
+# full switch interval (5 ms) for the worker to let go, about 19 of them per
+# /health call. So each redact_text call first releases the GIL on purpose.
+# Measured on IGOR: yielding by elapsed time (every 0.2 to 1 ms) barely
+# helped, because the waiting thread often wakes too late to catch one
+# release; a release per call gives it enough chances. sleep(0), never a
+# non-zero sleep: on Windows that can round up to a 15.6 ms timer tick.
+# Never on a thread that runs an event loop (/ingest, /preflight and
+# /trajectory/save redact on the loop): there a hand-off would make the
+# loop wait for the worker, the wrong way round. No change to what is
+# redacted.
+def _yield_gil() -> None:
+    time.sleep(0)    # releases the GIL so a waiting thread can take it
+
+
+def _maybe_yield() -> None:
+    if asyncio._get_running_loop() is None:
+        _yield_gil()
+
 
 # Field names that hold a credential, matched against the WHOLE name
 # (case-insensitive). Used for dict keys in redact_obj and for the JSON
@@ -267,6 +291,7 @@ def redact_text(text: str) -> tuple[str, dict[str, int]]:
     if not text:
         return text, {}
     found: dict[str, int] = {}
+    _maybe_yield()
     if _SPLIT_KEY_RE.search(text):
         text = _redact_split_keys(text, found)
     for kind, pattern in SECRET_PATTERNS:
