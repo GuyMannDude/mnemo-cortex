@@ -10,7 +10,6 @@ hammer OpenRouter.
 """
 from __future__ import annotations
 
-import time
 import pytest
 from unittest.mock import AsyncMock, patch
 
@@ -88,18 +87,15 @@ async def test_provider_health_checks_delegate_to_probe():
 
 
 @pytest.mark.asyncio
-async def test_resilient_health_check_is_ttl_cached():
+async def test_resilient_health_check_probes_the_primary_every_call():
+    # No cache in the wrapper: the server's 30 s timer sets the cadence and
+    # /health never calls this (tests/test_health_probe_off_request.py).
     cfg = ResilientProviderConfig(primary=_cfg())
     r = create_resilient_reasoning(cfg)
-    r.primary.health_check = AsyncMock(return_value=True)
+    r.primary.health_check = AsyncMock(side_effect=[True, False])
 
     assert await r.health_check() is True
-    assert await r.health_check() is True
-    assert r.primary.health_check.call_count == 1   # 2nd hit served from cache
-
-    # Expire the cache → re-probes.
-    r._hc_at = time.time() - (r._HC_TTL + 1)
-    assert await r.health_check() is True
+    assert await r.health_check() is False
     assert r.primary.health_check.call_count == 2
 
 

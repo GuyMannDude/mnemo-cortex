@@ -27,7 +27,8 @@ VEC[0] = 1.0
 _STATUS = {"primary": "fake", "active": "fake", "failed_over": False,
            "circuit_open": False, "primary_retry_in": None, "fallback_count": 0}
 
-# Set by FakeReasoning.health_check: the thread running the /health handler.
+# Set by FakeReasoning.status: the thread running the /health handler. (Not
+# health_check: the provider probes run on a timer, outside any request.)
 _handler_thread: list[int] = []
 
 
@@ -42,11 +43,11 @@ class FakeEmbedding:
 class FakeReasoning:
     active_label = "fake/reason"
     @property
-    def status(self): return _STATUS
-    async def generate(self, prompt, system="", max_tokens=2048, *, use_breaker=True): return "x"
-    async def health_check(self):
+    def status(self):
         _handler_thread.append(threading.get_ident())
-        return True
+        return _STATUS
+    async def generate(self, prompt, system="", max_tokens=2048, *, use_breaker=True): return "x"
+    async def health_check(self): return True
 
 
 @pytest.fixture

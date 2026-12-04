@@ -51,7 +51,8 @@ from agentb.config import (
     validate_agent_id, validate_session_id,
     ExpansionConfig,
 )
-from agentb.providers import create_resilient_reasoning, create_resilient_embedding, probe_embedding_dim
+from agentb.providers import (PROBE_TIMEOUT_S, create_resilient_reasoning, create_resilient_embedding,
+                              probe_embedding_dim)
 from agentb.cache import l3_scan, ContextChunk
 from agentb.fsutil import RecordLockTimeout, release_lock_files, update_record
 from agentb.ledger import forget_ledger, get_ledger, LedgerBroken
@@ -684,6 +685,8 @@ class BodySizeLimitMiddleware:
 
 # How often /health's session counts are refreshed (off the event loop).
 HEALTH_SESSIONS_REFRESH_S = 30
+# How often /health's provider results are re-probed (off the request path).
+HEALTH_PROVIDERS_REFRESH_S = 30
 
 
 def _log_maintenance_exit(task: "asyncio.Task") -> None:
@@ -1242,8 +1245,12 @@ def create_app(config: Optional[AgentBConfig] = None) -> FastAPI:
         # no auth unless server.allow_unauthenticated is set.
         assert_safe_auth_posture(config)
         # A model whose vectors are not the index's size cannot save anything;
-        # say so now in one line instead of a 500 on every save.
-        if (problem := await probe_embedding_dim(embedder)):
+        # say so now in one line instead of a 500 on every save. The first
+        # provider health probe runs alongside it under the same timeout, so
+        # it adds nothing to the startup budget (PROBE_TIMEOUT_S).
+        problem, _ = await asyncio.gather(probe_embedding_dim(embedder),
+                                          refresh_provider_health())
+        if problem:
             raise RuntimeError(f"Refusing to start: {problem}")
         # First /health counts before serving; before any task needs cleanup.
         await refresh_session_counts()
@@ -1267,10 +1274,12 @@ def create_app(config: Optional[AgentBConfig] = None) -> FastAPI:
         drain_tasks.add(startup_drain)
         startup_drain.add_done_callback(drain_tasks.discard)
         counts_task = asyncio.create_task(session_counts_loop())
+        provider_health_task = asyncio.create_task(provider_health_loop())
         try:
             yield
         finally:
             counts_task.cancel()
+            provider_health_task.cancel()
             maintenance_task.cancel()
             # a drain writes the vec index: stop it before the stores close
             for task in list(drain_tasks):
@@ -1281,6 +1290,8 @@ def create_app(config: Optional[AgentBConfig] = None) -> FastAPI:
                     await maintenance_task
                 with suppress(asyncio.CancelledError):
                     await counts_task
+                with suppress(asyncio.CancelledError):
+                    await provider_health_task
                 # 4.25.2: a thread cannot be cancelled; give a running sweep
                 # a short grace, then say so rather than hang silently.
                 if not reprocess_task.done():
@@ -1429,10 +1440,35 @@ def create_app(config: Optional[AgentBConfig] = None) -> FastAPI:
             await asyncio.sleep(HEALTH_SESSIONS_REFRESH_S)
             await refresh_session_counts()
 
+    # The provider probes are network calls (OpenRouter GET /key, up to 10 s).
+    # Run inside /health, the caller that found the cache expired waited for
+    # one (0.3-0.8 s on the live host, every 30 s). They run on a timer instead;
+    # /health serves the last result. Unhealthy until the first probe says
+    # otherwise.
+    provider_health = {"reasoning": False, "embedding": False}
+
+    async def _probe(name, provider) -> bool:
+        try:
+            return bool(await asyncio.wait_for(provider.health_check(), PROBE_TIMEOUT_S))
+        except Exception as e:  # a raise or a timeout is unhealthy (fail closed)
+            log.warning(f"/health {name} probe failed: {e!r}")
+            return False
+
+    async def refresh_provider_health():
+        r_ok, e_ok = await asyncio.gather(_probe("reasoning", reasoner),
+                                          _probe("embedding", embedder))
+        provider_health.update(reasoning=r_ok, embedding=e_ok)
+
+    async def provider_health_loop():
+        # Sleep, then probe: a slow probe delays the next one, never stacks.
+        while True:
+            await asyncio.sleep(HEALTH_PROVIDERS_REFRESH_S)
+            await refresh_provider_health()
+
     @app.get("/health", response_model=HealthResponse)
     async def health():
-        r_ok = await reasoner.health_check()
-        e_ok = await embedder.health_check()
+        r_ok = provider_health["reasoning"]
+        e_ok = provider_health["embedding"]
         total_sessions = dict(session_counts)
         # The pause file is fresh on every call (it gates capture), so read it
         # in a worker thread rather than cache it.

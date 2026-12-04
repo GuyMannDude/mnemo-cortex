@@ -3,6 +3,17 @@
 ## Unreleased
 
 ### Fixed
+- **Host: about once every 30 s one `/health` call waited 0.3 to 0.8 s for
+  a provider probe (#7655).**
+  `/health` ran the reasoning and embedding health probes (for OpenRouter a
+  `GET /key`, up to 10 s if the provider is slow) whenever their 30 s cache
+  ran out, so the caller that arrived then waited for the network. The probes
+  now run in a background task every 30 s, both at once, each capped at 8 s;
+  `/health` returns the last result and makes no provider call. The first
+  probe runs before the server serves, alongside the startup embedding check
+  and under the same 8 s cap, so start is no slower. A probe that fails,
+  raises or times out reports unhealthy; a provider going down shows within
+  one refresh (30 s plus the probe).
 - **Host (Linux and macOS; off on Windows, see below): endpoints still
   crawled during a big transcript upload, about 0.27 s per `/health` on the
   live host after the #7605 fix (#7620).**

@@ -241,11 +241,6 @@ class CircuitBreaker:
 class ResilientReasoning:
     """Reasoning provider with circuit-breaker fallback chain."""
 
-    # health_check now does a real (network) auth probe, and /health is
-    # unauthenticated + monitor-polled — cache the result so we don't fire an
-    # upstream probe on every hit.
-    _HC_TTL = 30.0
-
     def __init__(self, config: ResilientProviderConfig):
         self.config = config
         self.primary = _create_reasoning(config.primary)
@@ -253,8 +248,6 @@ class ResilientReasoning:
         self.breaker = CircuitBreaker(config.circuit_breaker_threshold, config.circuit_breaker_cooldown)
         self.active_label = self.primary.label
         self.failed_over = False
-        self._hc_result: Optional[bool] = None
-        self._hc_at = 0.0
 
     async def generate(self, prompt: str, system: str = "", max_tokens: int = 2048,
                        *, use_breaker: bool = True) -> str:
@@ -296,13 +289,9 @@ class ResilientReasoning:
     async def health_check(self) -> bool:
         # Reports PRIMARY health (truthfully — the probe is real now), so a dead
         # or 401'ing primary surfaces as degraded instead of hiding behind the
-        # fallback. TTL-cached to keep /health cheap.
-        now = time.time()
-        if self._hc_result is not None and (now - self._hc_at) < self._HC_TTL:
-            return self._hc_result
-        self._hc_result = await self.primary.health_check()
-        self._hc_at = now
-        return self._hc_result
+        # fallback. A real network call: the server runs it on a timer, never
+        # inside a /health request.
+        return await self.primary.health_check()
 
     @property
     def status(self) -> dict:
@@ -321,8 +310,6 @@ class ResilientEmbedding:
 
     # Floor for adaptive halving on input-too-long. Mirrors vec.embed_with_adaptive_truncation.
     ADAPTIVE_MIN_CHARS = 500
-    # See ResilientReasoning._HC_TTL — cache the real auth probe behind /health.
-    _HC_TTL = 30.0
 
     def __init__(self, config: ResilientProviderConfig):
         self.config = config
@@ -331,8 +318,6 @@ class ResilientEmbedding:
         self.breaker = CircuitBreaker(config.circuit_breaker_threshold, config.circuit_breaker_cooldown)
         self.active_label = self.primary.label
         self.failed_over = False
-        self._hc_result: Optional[bool] = None
-        self._hc_at = 0.0
         # Index dimension lock (4.5): self-calibrated from the first successful
         # PRIMARY embed (the source of truth). Any later vector — primary or
         # fallback — must match it, else it's rejected so a wrong-dim fallback
@@ -464,13 +449,8 @@ class ResilientEmbedding:
         )
 
     async def health_check(self) -> bool:
-        # Reports PRIMARY health truthfully (real probe), TTL-cached for /health.
-        now = time.time()
-        if self._hc_result is not None and (now - self._hc_at) < self._HC_TTL:
-            return self._hc_result
-        self._hc_result = await self.primary.health_check()
-        self._hc_at = now
-        return self._hc_result
+        # Reports PRIMARY health truthfully (real probe); see ResilientReasoning.
+        return await self.primary.health_check()
 
     @property
     def status(self) -> dict:
