@@ -40,7 +40,10 @@ def _tick(url: str, home: Path, encoding: str) -> subprocess.CompletedProcess:
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(home),
            "PYTHONIOENCODING": encoding, "MNEMO_URL": url, "MNEMO_AGENT_ID": AGENT,
            "MNEMO_CC_SESSIONS_DIR": str(home / "projects"),
-           "MNEMO_CC_OFFSET_FILE": str(home / "offset.json")}
+           "MNEMO_CC_OFFSET_FILE": str(home / "offset.json"),
+           "USERPROFILE": str(home)}   # Path.home() on Windows
+    if "SYSTEMROOT" in os.environ:     # a Windows child cannot start its sockets without it
+        env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     return subprocess.run([sys.executable, str(SYNC)], env=env, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, timeout=60)
 

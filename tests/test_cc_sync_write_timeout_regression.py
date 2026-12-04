@@ -11,8 +11,9 @@ The replay below runs cc-sync's real main() twice against a real HTTP server
 with the values scaled down by DEADLINE_S / LOCK_DEADLINE_S: the lock deadline
 is injected (3 s), the lock is held 2.25 s, and every urlopen timeout cc-sync
 passes is scaled by the same factor (15 s -> 1.5 s, 40 s -> 4 s), so a write
-timeout at or under the deadline fails here, constant or literal. POSIX only
-(flock); the Windows lock path is not covered.
+timeout at or under the deadline fails here, constant or literal. Runs on
+POSIX and Windows: the stripe holder (and its control test) live in
+test_bridge_write_timeout_regression.py.
 """
 from __future__ import annotations
 
@@ -25,14 +26,10 @@ import time
 import urllib.request
 from pathlib import Path
 
-import pytest
-
 from agentb import fsutil
 from tests.test_bridge_write_timeout_regression import (  # noqa: F401 (fixture)
-    DEADLINE_S, REAL_DEADLINE_S, server,
+    DEADLINE_S, REAL_DEADLINE_S, hold_every_stripe, server,
 )
-
-fcntl = pytest.importorskip("fcntl")
 
 SYNC = Path(__file__).resolve().parents[1] / "integrations" / "claude-code" / "mnemo-cc-sync.py"
 HOLD_S = 2.25   # above the old 15 s scaled (1.5 s), under the injected 3 s deadline
@@ -55,6 +52,7 @@ def _load_sync(monkeypatch, url: str, home: Path):
     for k in [k for k in os.environ if k.startswith("MNEMO_")]:
         monkeypatch.delenv(k)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))   # Path.home() on Windows
     monkeypatch.setenv("MNEMO_URL", url)
     monkeypatch.setenv("MNEMO_AGENT_ID", AGENT)
     monkeypatch.setenv("MNEMO_CC_SESSIONS_DIR", str(home / "projects"))
@@ -62,6 +60,7 @@ def _load_sync(monkeypatch, url: str, home: Path):
     spec = importlib.util.spec_from_file_location("mnemo_cc_sync_7545", SYNC)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    assert Path.home() == home, f"Path.home() is {Path.home()}, not the scratch home"
     return mod
 
 
@@ -88,21 +87,8 @@ def test_a_held_record_lock_does_not_land_a_batch_twice(server, monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen",
                         lambda req, timeout: real_urlopen(req, timeout=timeout * factor))
 
-    # Hold every stripe lock from separate opens (another holder, as flock sees it).
-    lockdir = data / "agents" / AGENT / fsutil.LOCK_DIRNAME
-    lockdir.mkdir(parents=True, exist_ok=True)
-    fds = []
-    for n in range(64):
-        fd = os.open(lockdir / f"{n:02d}.lock", os.O_RDWR | os.O_CREAT, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        fds.append(fd)
-    closed = threading.Lock()
-
-    def close_all():    # once only: a closed fd number may be reused by the server
-        if closed.acquire(blocking=False):
-            for fd in fds:
-                os.close(fd)
-
+    # Hold every stripe lock from separate opens (another holder, as the server's lock sees it).
+    close_all = hold_every_stripe(data / "agents" / AGENT / fsutil.LOCK_DIRNAME)
     release = threading.Timer(HOLD_S, close_all)
     release.start()
     try:

@@ -12,8 +12,9 @@ deadline is injected (LOCK_DEADLINE_S = 3 s), the lock is held 1.5 s, and the
 client waits the bridge's /writeback timeout scaled by the same factor
 (read from integrations/mcp-bridge/server.js, so a bridge that drops the write
 timeout below the deadline fails here). The client mimics the bridge: on a
-timeout it sends the batch again with a fresh client_now. POSIX only (flock);
-the Windows lock path is not covered.
+timeout it sends the batch again with a fresh client_now. Runs on POSIX
+(flock) and Windows (msvcrt.locking): the holder takes each stripe lock the
+way fsutil does on that platform.
 """
 from __future__ import annotations
 
@@ -21,18 +22,23 @@ import json
 import os
 import re
 import socket
+import sys
 import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import Callable
 from unittest.mock import patch
 
 import pytest
 
 from agentb import fsutil
 
-fcntl = pytest.importorskip("fcntl")
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
 
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / "integrations" / "mcp-bridge" / "server.js"
@@ -98,6 +104,52 @@ def server(tmp_path, monkeypatch):
         th.join(timeout=20)
 
 
+def hold_every_stripe(lockdir: Path) -> Callable[[], None]:
+    """Lock every stripe file from separate opens in this process (another
+    holder, as the server's lock sees it) and return a release function that
+    is safe to call more than once. The record id hashes the server's clock,
+    so its stripe cannot be known in advance."""
+    lockdir.mkdir(parents=True, exist_ok=True)
+    fds = []
+    for n in range(64):
+        fd = os.open(lockdir / f"{n:02d}.lock",
+                     os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
+        if sys.platform == "win32":
+            os.lseek(fd, 0, os.SEEK_SET)        # fsutil locks byte 0
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        fds.append(fd)
+    closed = threading.Lock()
+
+    def release() -> None:  # once only: a closed fd number may be reused by the server
+        if closed.acquire(blocking=False):
+            for fd in fds:
+                try:
+                    if sys.platform == "win32":
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                finally:
+                    os.close(fd)
+    return release
+
+
+def test_the_holder_blocks_the_server_lock_and_releases(tmp_path):
+    """The control for both replays: a holder that blocks nothing would let
+    them pass on a broken client. fsutil.file_lock must time out while the
+    stripes are held and succeed once they are released."""
+    lockdir = tmp_path / "agents" / AGENT / fsutil.LOCK_DIRNAME
+    release = hold_every_stripe(lockdir)
+    try:
+        with pytest.raises(fsutil.RecordLockTimeout):
+            with fsutil.file_lock(lockdir / "00.lock", deadline_s=0.3):
+                pass
+    finally:
+        release()
+    with fsutil.file_lock(lockdir / "00.lock", deadline_s=0.3):
+        pass
+
+
 def _post(url: str, body: dict, timeout: float) -> int:
     req = urllib.request.Request(f"{url}/writeback", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"}, method="POST")
@@ -115,23 +167,7 @@ def test_a_held_record_lock_does_not_land_a_capture_twice(server):
     url, data = server
     timeout_s = bridge_writeback_timeout_ms() / 1000 * (DEADLINE_S / REAL_DEADLINE_S)
 
-    # Hold every stripe's lock file from a separate open (another process's
-    # lock as far as flock is concerned): the record id hashes the server's
-    # clock, so its stripe cannot be known in advance.
-    lockdir = data / "agents" / AGENT / fsutil.LOCK_DIRNAME
-    lockdir.mkdir(parents=True, exist_ok=True)
-    fds = []
-    for n in range(64):
-        fd = os.open(lockdir / f"{n:02d}.lock", os.O_RDWR | os.O_CREAT, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        fds.append(fd)
-    closed = threading.Lock()
-
-    def close_all():    # once only: a closed fd number may be reused by the server
-        if closed.acquire(blocking=False):
-            for fd in fds:
-                os.close(fd)
-
+    close_all = hold_every_stripe(data / "agents" / AGENT / fsutil.LOCK_DIRNAME)
     release = threading.Timer(HOLD_S, close_all)
     release.start()
 
