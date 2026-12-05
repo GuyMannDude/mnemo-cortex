@@ -12,6 +12,20 @@
 > through those releases. The full history is in the main repo
 > [CHANGELOG.md](../../CHANGELOG.md).
 
+## 2.43.1 — 2026-12-04 — a slow write is stored once, not twice
+
+**Why.** The bridge gave every request 10 s, but the server waits up to
+30 s for a record lock another process holds. A `/writeback` that waited
+past 10 s was aborted here and still written by the server, and the
+capture buffer's retry then stored the same entries again under a new id.
+
+**Fix.** `/writeback` calls (`mnemo_save`, the session-start record,
+`session_checkpoint`, `session_end`, capture flushes and their re-sends)
+wait 40 s (`WRITE_TIMEOUT_MS`); every other request stays at
+10 s. `write-timeout.test.js` fails if the write timeout is not above the
+server's lock deadline. Claude Desktop bundle rebuilt on 2.43.1 (Mnemo
+Cortex 4.29.1).
+
 ## 2.43.0 — 2026-11-23 — a pause covers this seat, not the whole tenant (item 18c')
 
 **Why.** Since server 18b' a capture pause is a window on event time per

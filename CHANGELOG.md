@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## v4.29.1 — the first release built for PyPI; a fresh install no longer answers 500; a slow write is stored once, not twice; fewer `/health` stalls (2026-12-04)
+
+This release tags the 11 entries in this section, all merged to `master` after
+v4.29.0. It is the first release built to go on PyPI: `pip install
+mnemo-cortex` installs the server and the CLI, and the README's install
+guide says what the package leaves out. The changes made for the release
+itself are the version numbers, the README (its images and links now use
+full GitHub addresses, so they also work on PyPI, plus a pip install
+line), the MCP bridge version (2.43.1, for the write-timeout fix below)
+and the rebuilt Claude Desktop bundle.
+
+**Upgrading?** If a fresh install answers 500 to every request, this
+release fixes it (the first Fixed entry). If you use the Claude Desktop
+bundle, reinstall `mnemo-cortex.mcpb` from this release.
+
 ### Changed
 - **CI: every CI job now also runs every night on master, and can be
   started by hand.** CI installs Mnemo's dependencies at their newest allowed
