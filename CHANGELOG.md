@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Changed
+- **Packaging: the license is an SPDX expression (PEP 639).**
+  `pyproject.toml` now says `license = "MIT"` with
+  `license-files = ["LICENSE"]`, in place of the `license = {text = "MIT"}`
+  table that setuptools deprecated (its build warning gives 2027-02-18 as
+  the deadline). The `License :: OSI Approved :: MIT License` classifier is
+  gone, as the packaging guide asks. The build now needs
+  `setuptools>=77.0.3` (was `>=68.0`); older setuptools cannot read the new
+  form. The built package's metadata carries `License-Expression: MIT`.
+
 ### Fixed
 - **CLI: `mnemo-cortex start` printed the wrong URL when the config set
   another port.** It printed `http://localhost:{--port or 50001}`, so with
