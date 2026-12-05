@@ -1,0 +1,45 @@
+name: "Challenge: prove us wrong"
+description: Think another memory system beats Mnemo Cortex? Bring it. We publish every result, including the ones we lose.
+title: "Challenge: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **The claim: Mnemo Cortex is the best memory system for SI.** (SI = Super Intelligence. You may know it as AI.)
+
+        This form is how you prove us wrong. Bring a test that anyone can run again. We run it, you run it, and the result gets posted either way: [projectsparks.ai/prove-us-wrong](https://projectsparks.ai/prove-us-wrong).
+  - type: input
+    id: system
+    attributes:
+      label: What are you putting up against Mnemo Cortex?
+      description: The memory system, its version, and a link.
+    validations:
+      required: true
+  - type: textarea
+    id: test
+    attributes:
+      label: What is the test?
+      description: What the memory system has to do, and how anyone can tell which one did it better.
+    validations:
+      required: true
+  - type: textarea
+    id: run
+    attributes:
+      label: How do we run it?
+      description: Steps, data and scripts, or links to them. It has to run on our own machine, not only on yours.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did you see?
+      description: Your own result, if you have already run it. Leave empty if you want us to go first.
+    validations:
+      required: false
+  - type: checkboxes
+    id: publish
+    attributes:
+      label: Fair fight
+      options:
+        - label: I am fine with the result being published, win or lose.
+          required: true

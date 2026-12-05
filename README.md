@@ -12,6 +12,8 @@
 
 ![Mnemo Cortex live demo — an agent saves a memory, then recalls it by meaning, not keywords](https://raw.githubusercontent.com/GuyMannDude/mnemo-cortex/master/docs/mnemo-demo.gif)
 
+**🥊 Mnemo Cortex is the best memory system for SI. [Prove us wrong.](https://projectsparks.ai/prove-us-wrong)** That is a dare. We publish every result, including the ones we lose. [Open a challenge](https://github.com/GuyMannDude/mnemo-cortex/issues/new?template=challenge.yml).
+
 **🌐 Home: [projectsparks.ai](https://projectsparks.ai)** — the story, the docs, and how the project is funded.
 
 > **The Project Sparks ecosystem** — everything is free; the whole thing runs on donations.
