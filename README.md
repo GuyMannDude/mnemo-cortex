@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/mnemo-cortex-eye.png" alt="Mnemo Cortex — Cognitive Coprocessor with Active Memory. Circuit-eye logo with a golden M iris. Local-first, cross-agent, open source." width="540">
+  <img src="https://raw.githubusercontent.com/GuyMannDude/mnemo-cortex/master/docs/mnemo-cortex-eye.png" alt="Mnemo Cortex — Cognitive Coprocessor with Active Memory. Circuit-eye logo with a golden M iris. Local-first, cross-agent, open source." width="540">
 </p>
 
 # ⚡ Mnemo Cortex — Cognitive Coprocessor with Active Memory
@@ -10,7 +10,7 @@
 ![Last commit](https://img.shields.io/github/last-commit/GuyMannDude/mnemo-cortex)
 [![MCP server](https://img.shields.io/badge/MCP-server-blue)](https://glama.ai/mcp/servers/GuyMannDude/mnemo-cortex)
 
-![Mnemo Cortex live demo — an agent saves a memory, then recalls it by meaning, not keywords](docs/mnemo-demo.gif)
+![Mnemo Cortex live demo — an agent saves a memory, then recalls it by meaning, not keywords](https://raw.githubusercontent.com/GuyMannDude/mnemo-cortex/master/docs/mnemo-demo.gif)
 
 **🌐 Home: [projectsparks.ai](https://projectsparks.ai)** — the story, the docs, and how the project is funded.
 
@@ -29,7 +29,7 @@ day since March 2026:
 
 - **~10,000 memories** ingested, compacted and recalled across agents
 - **~7,000 verified facts** with confidence laddering and a full audit history
-- **84 shipped versions** in five months — the current one is in the release badge above ([CHANGELOG](CHANGELOG.md))
+- **84 shipped versions** in five months — the current one is in the release badge above ([CHANGELOG](https://github.com/GuyMannDude/mnemo-cortex/blob/master/CHANGELOG.md))
 - Overnight dreaming, USB courier sync with encryption, agent-to-agent sharing — each built
   because the fleet actually needed it
 
@@ -43,7 +43,7 @@ jar above is the entire funding round. If not — use it, share it, and make som
 >   identity, capabilities, exposed REST + MCP tools, install pointer,
 >   compatibility matrix, and 16 common-question/answer pairs. Read
 >   this first to answer a user's questions about Mnemo Cortex without
->   scraping the README. Spec: [ROBOT-INFO-SPEC.md](ROBOT-INFO-SPEC.md).
+>   scraping the README. Spec: [ROBOT-INFO-SPEC.md](https://github.com/GuyMannDude/mnemo-cortex/blob/master/ROBOT-INFO-SPEC.md).
 > - **`llms.txt`** — LLM-friendly docs index ([llmstxt.org](https://llmstxt.org/)).
 >   Use this to navigate the rest of the docs.
 > - **`robot.install`** + **`./robot-install.sh`** — non-interactive
@@ -52,23 +52,23 @@ jar above is the entire funding round. If not — use it, share it, and make som
 >   Full schema below in "Non-interactive install."
 >
 > **Note the difference, because the names are one character apart:**
-> [`INSTALL.md`](./INSTALL.md) is the install **instructions**, in English.
+> [`INSTALL.md`](https://github.com/GuyMannDude/mnemo-cortex/blob/master/INSTALL.md) is the install **instructions**, in English.
 > `robot.install` is a **settings file** the installer reads. If you want
 > to know how to install Mnemo, you want `INSTALL.md`.
 
 ## Get started
 
 **Want to know what Mnemo Cortex is?**
-Read this README, or point your agent at [robot.info](./robot.info).
+Read this README, or point your agent at [robot.info](https://github.com/GuyMannDude/mnemo-cortex/blob/master/robot.info).
 
 **Want to install it?**
-Point your agent at **[INSTALL.md](./INSTALL.md)** — or just say *"Install Mnemo Cortex,
+Point your agent at **[INSTALL.md](https://github.com/GuyMannDude/mnemo-cortex/blob/master/INSTALL.md)** — or just say *"Install Mnemo Cortex,
 follow INSTALL.md."* That one file is the whole install story; it works whether you read
 it yourself or hand it to an assistant.
 The install guide links to everything the agent needs — server setup, per-host wiring
-(Claude Desktop on [Windows](docs/install-claude-desktop-windows.md) /
-[Linux](docs/install-claude-desktop-linux.md), OpenClaw, LM Studio, and more), and
-[CORTEX-OS.md](CORTEX-OS.md), the operating manual that teaches your agent how to
+(Claude Desktop on [Windows](https://github.com/GuyMannDude/mnemo-cortex/blob/master/docs/install-claude-desktop-windows.md) /
+[Linux](https://github.com/GuyMannDude/mnemo-cortex/blob/master/docs/install-claude-desktop-linux.md), OpenClaw, LM Studio, and more), and
+[CORTEX-OS.md](https://github.com/GuyMannDude/mnemo-cortex/blob/master/CORTEX-OS.md), the operating manual that teaches your agent how to
 actually use its new memory.
 
 **Want to do it yourself?**
@@ -92,9 +92,9 @@ Mnemo Cortex gives AI agents persistent, local, cross-agent memory. It captures 
 | 🌙 **Dreaming** | Cross-agent overnight synthesis. Every agent wakes up knowing what the others did. |
 | 📚 **The Librarian** | Document discovery over your whole workspace. One SQLite FTS5 index (107K files in our deployment), refreshed incrementally by cron or on demand. Ask for a file, find the file. |
 | 📬 **[Disco-Bus](https://github.com/GuyMannDude/disco-bus)** | Agent-to-agent messaging with delivery confirmation. A2A-compatible. Standalone — no Mnemo required. It's what carries traffic between our own agents. |
-| 💾 **[Cortex Stick](docs/cortex-stick.md)** | Sneakernet for AI memory. A USB stick couriers memories, trajectories and facts between two desks — no cloud, no VPN, no account. Optional AES-256; the key never lives on the stick. |
+| 💾 **[Cortex Stick](https://github.com/GuyMannDude/mnemo-cortex/blob/master/docs/cortex-stick.md)** | Sneakernet for AI memory. A USB stick couriers memories, trajectories and facts between two desks — no cloud, no VPN, no account. Optional AES-256; the key never lives on the stick. |
 | 🪪 **Developer's Passport** | Safe behavioral-claim ingestion layer. Review queue + 32 detectors + provenance buckets. Dev-targeted beta. |
-| 🔏 **[Memory Ledger](docs/memory-ledger.md)** | Tamper-evident chain over what the store was told. Every save seals the memory's words; `verify` names any record that changed, went missing, or arrived unsealed. Local evidence, zero dependencies. |
+| 🔏 **[Memory Ledger](https://github.com/GuyMannDude/mnemo-cortex/blob/master/docs/memory-ledger.md)** | Tamper-evident chain over what the store was told. Every save seals the memory's words; `verify` names any record that changed, went missing, or arrived unsealed. Local evidence, zero dependencies. |
 | 🔩 **Structured Facts** | Key-value store with confidence tracking. When semantic search is the wrong tool — names, settings, entity attributes — facts give you sub-millisecond exact lookup with a three-state confidence ladder. |
 
 > [!NOTE]
@@ -102,39 +102,39 @@ Mnemo Cortex gives AI agents persistent, local, cross-agent memory. It captures 
 
 ### 🚀 Get Started
 
-⌘ **[Claude Code → 60-second install](integrations/claude-code/)** — Give CC Fluid Memory with Deep Recall
+⌘ **[Claude Code → 60-second install](https://github.com/GuyMannDude/mnemo-cortex/tree/master/integrations/claude-code/)** — Give CC Fluid Memory with Deep Recall
 
-🖥️ **[Claude Desktop → one-click `.mcpb` bundle](integrations/claude-desktop/)** — Drag-and-drop install. No clone, no Node, no JSON editing. Works on Windows, macOS, and Linux.
+🖥️ **[Claude Desktop → one-click `.mcpb` bundle](https://github.com/GuyMannDude/mnemo-cortex/tree/master/integrations/claude-desktop/)** — Drag-and-drop install. No clone, no Node, no JSON editing. Works on Windows, macOS, and Linux.
 
-🦞 **[OpenClaw → MCP integration](integrations/mcp-bridge/)** — Give Your ClawdBot a Brain. One Config Line.
+🦞 **[OpenClaw → MCP integration](https://github.com/GuyMannDude/mnemo-cortex/tree/master/integrations/mcp-bridge/)** — Give Your ClawdBot a Brain. One Config Line.
 
-🎛️ **[LM Studio → native MCP, GUI](integrations/lmstudio/)** — `mcp.json` + restart. Works with any tool-capable open-weights model.
+🎛️ **[LM Studio → native MCP, GUI](https://github.com/GuyMannDude/mnemo-cortex/tree/master/integrations/lmstudio/)** — `mcp.json` + restart. Works with any tool-capable open-weights model.
 
-📦 **[AnythingLLM → desktop GUI, multi-workspace](integrations/anythingllm/)** — Drop-in MCP config + Automatic mode. No `@agent` prefix needed.
+📦 **[AnythingLLM → desktop GUI, multi-workspace](https://github.com/GuyMannDude/mnemo-cortex/tree/master/integrations/anythingllm/)** — Drop-in MCP config + Automatic mode. No `@agent` prefix needed.
 
-🤖 **[Agent Zero → autonomous Docker agents](integrations/agent-zero/)** — In-container MCP setup. Cross-agent memory between research, courier, code-exec bots.
+🤖 **[Agent Zero → autonomous Docker agents](https://github.com/GuyMannDude/mnemo-cortex/tree/master/integrations/agent-zero/)** — In-container MCP setup. Cross-agent memory between research, courier, code-exec bots.
 
-🪽 **[Hermes Agent → `hermes mcp add` integration](integrations/hermes/)** — First-class MCP for Nous Research's Hermes Agent (v0.12.0+). Config-only, no patching. Cross-agent memory between Hermes and your other bots.
+🪽 **[Hermes Agent → `hermes mcp add` integration](https://github.com/GuyMannDude/mnemo-cortex/tree/master/integrations/hermes/)** — First-class MCP for Nous Research's Hermes Agent (v0.12.0+). Config-only, no patching. Cross-agent memory between Hermes and your other bots.
 
-🦣 **[Ollama Desktop → terminal `ollama launch openclaw`](integrations/ollama-desktop/)** — Ollama as the local LLM, OpenClaw as the MCP host. Note: Ollama Desktop's *own chat window* doesn't support MCP — use the terminal launcher.
+🦣 **[Ollama Desktop → terminal `ollama launch openclaw`](https://github.com/GuyMannDude/mnemo-cortex/tree/master/integrations/ollama-desktop/)** — Ollama as the local LLM, OpenClaw as the MCP host. Note: Ollama Desktop's *own chat window* doesn't support MCP — use the terminal launcher.
 
-💬 **[ChatGPT → Custom GPT Actions gate](docs/install-chatgpt.md)** — Give a Custom GPT memory you own. Two REST actions through a hardened, tenant-pinned gate — your Mnemo server stays private. ⚠️ Check the [OpenAI plan disclaimer](docs/install-chatgpt.md#%EF%B8%8F-openai-plan-requirements-read-first) first.
+💬 **[ChatGPT → Custom GPT Actions gate](https://github.com/GuyMannDude/mnemo-cortex/blob/master/docs/install-chatgpt.md)** — Give a Custom GPT memory you own. Two REST actions through a hardened, tenant-pinned gate — your Mnemo server stays private. ⚠️ Check the [OpenAI plan disclaimer](https://github.com/GuyMannDude/mnemo-cortex/blob/master/docs/install-chatgpt.md#%EF%B8%8F-openai-plan-requirements-read-first) first.
 
 🦙 **[Any Local LLM → MCP setup](#use-with-any-local-llm)** — Open WebUI, llama.cpp, Ollama, LobeChat, Jan, and more
 
-🧭 **[How should my agent use it? → Session Guide](SESSION-GUIDE.md)** — Workflow patterns, per-platform boot snippets, common mistakes
+🧭 **[How should my agent use it? → Session Guide](https://github.com/GuyMannDude/mnemo-cortex/blob/master/SESSION-GUIDE.md)** — Workflow patterns, per-platform boot snippets, common mistakes
 
 ### ✅ Supported clients
 
 **Supported:** Claude Code, Claude Desktop, OpenAI Codex CLI, and **any local MCP client that speaks stdio transport** — LM Studio, AnythingLLM, OpenClaw, Agent Zero, Hermes, Open WebUI, llama.cpp, LobeChat, Jan, and friends (see the integration links above).
 
-**ChatGPT: supported via a gate, not MCP.** ChatGPT has no local/stdio MCP — its connectors call out from OpenAI's cloud, which would force a memory server onto a publicly exposed HTTPS endpoint. Rather than expose the server, the [ChatGPT integration](docs/install-chatgpt.md) ships a hardened two-route **gate** (bearer-authenticated, pinned to a single memory tenant, rate-limited, body-capped, audit-logged) that a Custom GPT calls via Actions. The Mnemo server and its API key never face the internet. Note OpenAI's tier rules: Custom GPT Actions need Plus or higher; full custom **MCP** save+recall in the main ChatGPT app needs Business/Enterprise (on Plus, custom MCP connectors are read-only).
+**ChatGPT: supported via a gate, not MCP.** ChatGPT has no local/stdio MCP — its connectors call out from OpenAI's cloud, which would force a memory server onto a publicly exposed HTTPS endpoint. Rather than expose the server, the [ChatGPT integration](https://github.com/GuyMannDude/mnemo-cortex/blob/master/docs/install-chatgpt.md) ships a hardened two-route **gate** (bearer-authenticated, pinned to a single memory tenant, rate-limited, body-capped, audit-logged) that a Custom GPT calls via Actions. The Mnemo server and its API key never face the internet. Note OpenAI's tier rules: Custom GPT Actions need Plus or higher; full custom **MCP** save+recall in the main ChatGPT app needs Business/Enterprise (on Plus, custom MCP connectors are read-only).
 
 ---
 
 ### 📜 How to Use Mnemo Effectively
 
-Read **[THE-LANE-PROTOCOL.md](THE-LANE-PROTOCOL.md)** — the operating practice for running agents with persistent memory. Feed it to your agent or follow it yourself. It takes 5 minutes per session and makes every cold start feel warm.
+Read **[THE-LANE-PROTOCOL.md](https://github.com/GuyMannDude/mnemo-cortex/blob/master/THE-LANE-PROTOCOL.md)** — the operating practice for running agents with persistent memory. Feed it to your agent or follow it yourself. It takes 5 minutes per session and makes every cold start feel warm.
 
 The protocol pairs with this product the way a recipe pairs with ingredients: Mnemo gives you the memory store, the Lane Protocol gives you the loop that makes it pay off. Distilled from real multi-agent sessions — terminal agents, chat agents, and autonomous workers running the same six-step ritual.
 
@@ -210,11 +210,11 @@ Cloud memory services make you choose one shared store. Mnemo lets you architect
 
 "The file about X" is a memory problem too. The Librarian is a single SQLite FTS5 index over the whole workspace — filenames, paths, and the first chunk of content (with PDF/DOCX text extraction) — so an agent can turn a fuzzy description into a real path in milliseconds. Our deployment covers ~107K files; a full rebuild takes ~17 seconds, the nightly incremental refresh ~2. Secrets (keys, `.env` files, credentials) are excluded from the index entirely.
 
-The indexer ships in this repo: **[`librarian.py`](librarian.py)** — a single stdlib-only file. `python3 librarian.py index` builds the index at `~/.librarian/` (defaults to the visible trees under your home directory), `librarian.py find "the spec about X"` queries it from the shell, and an optional `~/.librarian/config.json` sets explicit roots plus a hidden-dir allowlist (with a content-vs-name-only flag for dirs whose config may hold credentials). Cron `index` nightly and it stays fresh.
+The indexer ships in this repo: **[`librarian.py`](https://github.com/GuyMannDude/mnemo-cortex/blob/master/librarian.py)** — a single stdlib-only file. `python3 librarian.py index` builds the index at `~/.librarian/` (defaults to the visible trees under your home directory), `librarian.py find "the spec about X"` queries it from the shell, and an optional `~/.librarian/config.json` sets explicit roots plus a hidden-dir allowlist (with a content-vs-name-only flag for dirs whose config may hold credentials). Cron `index` nightly and it stays fresh.
 
 In our deployment, agents query it through a small `file_find` MCP tool in FrankenClaw, our tool chassis ([withdrawn from public distribution](https://projectsparks.ai/frankenclaw)) — but the pattern is trivially reproducible: a read-only MCP tool that opens the index `librarian.py` maintains, registered as a second `mcpServers` entry alongside the Mnemo bridge.
 
-The Librarian replaced **WikAI**, our earlier auto-compiled wiki layer. The lesson from running WikAI in production: compiling knowledge into pages is expensive to keep fresh, while indexing everything and finding it on demand is cheap and never stale. The static wiki pages still exist and remain searchable through the bridge's `wiki_search` / `wiki_read` / `wiki_index` tools, but they're no longer recompiled nightly — [`mnemo-wiki-compile.py`](mnemo-wiki-compile.py) stays in the repo for reference. See [Inspirations](#inspirations) below.
+The Librarian replaced **WikAI**, our earlier auto-compiled wiki layer. The lesson from running WikAI in production: compiling knowledge into pages is expensive to keep fresh, while indexing everything and finding it on demand is cheap and never stale. The static wiki pages still exist and remain searchable through the bridge's `wiki_search` / `wiki_read` / `wiki_index` tools, but they're no longer recompiled nightly — [`mnemo-wiki-compile.py`](https://github.com/GuyMannDude/mnemo-cortex/blob/master/mnemo-wiki-compile.py) stays in the repo for reference. See [Inspirations](#inspirations) below.
 
 ---
 
@@ -230,7 +230,7 @@ mnemo-cortex stick sync                            # at each desk
 mnemo-cortex stick watch --notify                  # or never touch a terminal
 ```
 
-Encryption is optional AES-256 and the key never lives on the stick, so a lost stick is a lost stick rather than a breach. Every sync plans the whole run before a byte moves — a refusal changes nothing — and the manifest is written last, so a yanked stick refuses loudly instead of merging from a torn state. Conflicts are preserved, never destroyed. Full guide: **[`docs/cortex-stick.md`](docs/cortex-stick.md)**.
+Encryption is optional AES-256 and the key never lives on the stick, so a lost stick is a lost stick rather than a breach. Every sync plans the whole run before a byte moves — a refusal changes nothing — and the manifest is written last, so a yanked stick refuses loudly instead of merging from a torn state. Conflicts are preserved, never destroyed. Full guide: **[`docs/cortex-stick.md`](https://github.com/GuyMannDude/mnemo-cortex/blob/master/docs/cortex-stick.md)**.
 
 ---
 
@@ -273,7 +273,7 @@ The starter template repo: [github.com/GuyMannDude/mnemo-plan](https://github.co
 
 What's in the box: 5 MCP tools, a review queue, 32 content detectors (secrets, PII, prompt injection, generic fluff, duplicates), 4 provenance buckets, a policy layer with 4-way disposition outcomes, git-tracked audit, and a 200-entry eval corpus. Current eval: 53.0% accuracy / 0.458 macro-F1.
 
-MCP tools: `passport_get_user_context`, `passport_observe_behavior`, `passport_list_pending_observations`, `passport_promote_observation`, `passport_forget_or_override`. Reference integration via stdio MCP at [`integrations/mcp-bridge/`](integrations/mcp-bridge/). See [`passport/README.md`](passport/README.md) for the 5-minute quickstart.
+MCP tools: `passport_get_user_context`, `passport_observe_behavior`, `passport_list_pending_observations`, `passport_promote_observation`, `passport_forget_or_override`. Reference integration via stdio MCP at [`integrations/mcp-bridge/`](https://github.com/GuyMannDude/mnemo-cortex/tree/master/integrations/mcp-bridge/). See [`passport/README.md`](https://github.com/GuyMannDude/mnemo-cortex/blob/master/passport/README.md) for the 5-minute quickstart.
 
 Designed so the user owns the artifact, not the platform. The possessive in the name is deliberate — it drops when the hosted / browser-AI release for normal users ships. Today's release is for devs who wire MCP subprocesses into their own agent stacks.
 
@@ -286,7 +286,7 @@ Designed so the user owns the artifact, not the platform. The possessive in the 
 Mnemo talks Model Context Protocol (MCP), so every modern local-LLM host connects — natively or via a one-line bridge:
 **LM Studio · Open WebUI · AnythingLLM · llama.cpp · Ollama (MCPHost/ollmcp) · LobeChat · Jan**
 
-📖 **[Full host-by-host setup guide → docs/local-llm-hosts.md](docs/local-llm-hosts.md)** — copy-paste configs, per-host quirks, and what you get once connected.
+📖 **[Full host-by-host setup guide → docs/local-llm-hosts.md](https://github.com/GuyMannDude/mnemo-cortex/blob/master/docs/local-llm-hosts.md)** — copy-paste configs, per-host quirks, and what you get once connected.
 
 For host-by-host pass/fail, model tool-calling test results, and the rest of our field findings: **[projectsparks.ai/field-guide](https://projectsparks.ai/field-guide)**.
 
@@ -338,7 +338,7 @@ Mnemo watches your agent's session files from the outside and ingests every mess
 |----------|---------------|---------|
 | **OpenClaw** | Session file watcher (tails JSONL) | `mnemo-cortex watch --backfill` |
 | **Claude Code** | Session file watcher (same) | `mnemo-cortex watch --backfill` |
-| **Claude Desktop** | MCP tools (save/recall/search) | [Setup guide](integrations/claude-desktop/) |
+| **Claude Desktop** | MCP tools (save/recall/search) | [Setup guide](https://github.com/GuyMannDude/mnemo-cortex/tree/master/integrations/claude-desktop/) |
 
 ### Quick Start
 
@@ -474,7 +474,7 @@ Mnemo Cortex runs on **Linux, macOS, and Windows**. The core (Python + SQLite) i
 | **Claude Desktop** | `.mcpb` bundle | `.mcpb` bundle | `.mcpb` bundle |
 | **OpenClaw** | Full support | Full support | Full support |
 
-> 🍎 **On a Mac?** Follow the dedicated **[macOS install guide](docs/install-macos.md)** — it covers the one gotcha that matters (which Python can load SQLite extensions), Homebrew setup, and a launchd template for start-at-login. *macOS support is in beta — testers wanted.*
+> 🍎 **On a Mac?** Follow the dedicated **[macOS install guide](https://github.com/GuyMannDude/mnemo-cortex/blob/master/docs/install-macos.md)** — it covers the one gotcha that matters (which Python can load SQLite extensions), Homebrew setup, and a launchd template for start-at-login. *macOS support is in beta — testers wanted.*
 
 ### Prerequisites
 
@@ -493,6 +493,21 @@ pip install -e .
 ```
 
 This registers two CLI commands: `mnemo-cortex` and the shorter alias `mnemo`.
+
+**Or from PyPI — the server and the CLI only:**
+
+```bash
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install mnemo-cortex
+```
+
+You get the same two commands and the server, then carry on at Step 2.
+The PyPI package does not include `robot-install.sh`, the MCP bridge, the
+Claude Desktop bundle or the integration guides: those come from this
+repository. The server also needs the reasoning and embedding models you
+pick in Step 2 to be reachable (Ollama running, or an API key). Until they
+are, the server still starts and `mnemo-cortex health` reports it as down.
 
 #### Non-interactive install (for LLM agents and CI)
 
@@ -556,7 +571,7 @@ keys in the environment are never persisted to disk in dry-run.
 > To use Mnemo from an agent (Hermes, Claude Desktop, AnythingLM,
 > LM Studio, Ollama Desktop, Agent-Zero, OpenClaw, Claude Code), run the
 > agent-specific integration installer afterward — see
-> [`integrations/`](integrations/) for each guide. They wire the agent's
+> [`integrations/`](https://github.com/GuyMannDude/mnemo-cortex/tree/master/integrations/) for each guide. They wire the agent's
 > MCP config to point at the server you just installed.
 
 ### Step 2: Initialize
@@ -604,13 +619,13 @@ The server is now running. Pick your platform and follow its integration guide:
 
 | Host | Path |
 |---|---|
-| **Claude Code** | [`integrations/claude-code/`](integrations/claude-code/) — terminal agent, sync service |
-| **Claude Desktop** | [`integrations/claude-desktop/`](integrations/claude-desktop/) — drag-and-drop `.mcpb` bundle |
-| **LM Studio** | [`integrations/lmstudio/`](integrations/lmstudio/) — native MCP, GUI |
-| **AnythingLLM** | [`integrations/anythingllm/`](integrations/anythingllm/) — desktop, multi-workspace |
-| **OpenClaw** | [`integrations/mcp-bridge/`](integrations/mcp-bridge/) — one-line MCP config |
-| **Agent Zero** | [`integrations/agent-zero/`](integrations/agent-zero/) — in-container Docker setup |
-| **Ollama Desktop** | [`integrations/ollama-desktop/`](integrations/ollama-desktop/) — `ollama launch` flow |
+| **Claude Code** | [`integrations/claude-code/`](https://github.com/GuyMannDude/mnemo-cortex/tree/master/integrations/claude-code/) — terminal agent, sync service |
+| **Claude Desktop** | [`integrations/claude-desktop/`](https://github.com/GuyMannDude/mnemo-cortex/tree/master/integrations/claude-desktop/) — drag-and-drop `.mcpb` bundle |
+| **LM Studio** | [`integrations/lmstudio/`](https://github.com/GuyMannDude/mnemo-cortex/tree/master/integrations/lmstudio/) — native MCP, GUI |
+| **AnythingLLM** | [`integrations/anythingllm/`](https://github.com/GuyMannDude/mnemo-cortex/tree/master/integrations/anythingllm/) — desktop, multi-workspace |
+| **OpenClaw** | [`integrations/mcp-bridge/`](https://github.com/GuyMannDude/mnemo-cortex/tree/master/integrations/mcp-bridge/) — one-line MCP config |
+| **Agent Zero** | [`integrations/agent-zero/`](https://github.com/GuyMannDude/mnemo-cortex/tree/master/integrations/agent-zero/) — in-container Docker setup |
+| **Ollama Desktop** | [`integrations/ollama-desktop/`](https://github.com/GuyMannDude/mnemo-cortex/tree/master/integrations/ollama-desktop/) — `ollama launch` flow |
 
 Each integration is a one-line MCP config or a drag-and-drop bundle. The server is the same; only the bridge config changes.
 
@@ -629,7 +644,7 @@ BRAIN_DIR=/absolute/path/to/your/mnemo-plan
 
 The bridge auto-enables brain-file tools (`read_brain_file`, `write_brain_file`, `list_brain_files`) when `BRAIN_DIR` exists. If it doesn't, those tools simply don't register — no install friction.
 
-For the operating practice — when to read what, when to write what, the six-step session ritual — see **[THE-LANE-PROTOCOL.md](THE-LANE-PROTOCOL.md)**.
+For the operating practice — when to read what, when to write what, the six-step session ritual — see **[THE-LANE-PROTOCOL.md](https://github.com/GuyMannDude/mnemo-cortex/blob/master/THE-LANE-PROTOCOL.md)**.
 
 ## Troubleshooting
 
@@ -696,7 +711,7 @@ We run both. OpenClaw's Active Memory handles per-agent recent context. Mnemo ha
 
 ## Origin Story
 
-Mnemo Cortex started as a memory system and evolved into a cognitive coprocessor, designed by a small multi-agent team: a non-developer operator and several Claude/OpenClaw agents working as architect, builder, and live test subjects. The full backstory — how the architecture got designed, why agents pair-program with humans well, and what failed along the way — is in [Finding Mnemo](FINDING-MNEMO.md).
+Mnemo Cortex started as a memory system and evolved into a cognitive coprocessor, designed by a small multi-agent team: a non-developer operator and several Claude/OpenClaw agents working as architect, builder, and live test subjects. The full backstory — how the architecture got designed, why agents pair-program with humans well, and what failed along the way — is in [Finding Mnemo](https://github.com/GuyMannDude/mnemo-cortex/blob/master/FINDING-MNEMO.md).
 
 ## Credits
 
@@ -724,7 +739,7 @@ Built for [Project Sparks](https://projectsparks.ai).
 
 ## Privacy Policy
 
-Mnemo Cortex is self-hosted and local-first: no telemetry, no analytics, no third-party services. Your memory data lives in a SQLite DB on infrastructure you control, and you can read or delete it at any time. Full policy: [PRIVACY.md](PRIVACY.md).
+Mnemo Cortex is self-hosted and local-first: no telemetry, no analytics, no third-party services. Your memory data lives in a SQLite DB on infrastructure you control, and you can read or delete it at any time. Full policy: [PRIVACY.md](https://github.com/GuyMannDude/mnemo-cortex/blob/master/PRIVACY.md).
 
 ## License
 
