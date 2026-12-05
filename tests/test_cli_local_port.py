@@ -148,3 +148,27 @@ def test_refresh_keeps_an_explicit_mnemo_url(home, monkeypatch, tmp_path):
     urls = _record_urls(monkeypatch)
     CliRunner().invoke(cli.main, ["refresh"])
     assert urls == ["http://elsewhere:9/health"]
+
+
+# `mnemo-cortex watch` used to print a fixed ~/.openclaw/... folder (wrong
+# when OPENCLAW_SESSIONS points elsewhere) and told every user that
+# "Every exchange Rocky has" was captured: a fleet nickname in shipped output.
+
+def test_watch_prints_the_folder_the_watcher_reads(home, monkeypatch, tmp_path):
+    sessions = tmp_path / "my-sessions"
+    monkeypatch.setenv("OPENCLAW_SESSIONS", str(sessions))
+    monkeypatch.setattr(cli, "_is_watcher_running", lambda: False)
+    calls = _fake_popen(monkeypatch)
+    out = CliRunner().invoke(cli.main, ["watch"])
+    assert out.exit_code == 0, out.output
+    assert calls[0]["OPENCLAW_SESSIONS"] == str(sessions)
+    assert str(sessions) in out.output.replace("\n", "")
+
+
+def test_watch_output_names_no_fleet_agent(home, monkeypatch):
+    monkeypatch.setattr(cli, "_is_watcher_running", lambda: False)
+    _fake_popen(monkeypatch)
+    out = CliRunner().invoke(cli.main, ["watch"])
+    assert out.exit_code == 0, out.output
+    assert "Rocky" not in out.output
+    assert "auto-captured" in out.output

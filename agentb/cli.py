@@ -626,9 +626,10 @@ def watch(backfill, backfill_count, foreground):
             console.print(f"[green]⚡ Session watcher started![/]")
             console.print(f"  PID: {proc.pid}")
             console.print(f"  Log: {log_file}")
-            console.print(f"  Watching: ~/.openclaw/agents/main/sessions/")
+            from agentb.watcher import sessions_dir
+            console.print(f"  Watching: {sessions_dir(env)}")
             console.print()
-            console.print("  [dim]Every exchange Rocky has is now auto-captured.[/]")
+            console.print("  [dim]New exchanges in those sessions are now auto-captured.[/]")
             console.print("  [dim]mnemo-cortex unwatch — stop the watcher[/]")
         else:
             console.print("[red]Watcher failed to start. Check logs.[/]")

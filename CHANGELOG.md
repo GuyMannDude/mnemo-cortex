@@ -11,6 +11,12 @@
   now all use the port the server binds (`MNEMO_PORT` if set, else the
   config's `server.port`), read through one shared function, and a
   watcher that `start` launches follows `--port` too.
+- **CLI: `mnemo-cortex watch` named a folder it might not watch, and a
+  fleet nickname.** It always printed `~/.openclaw/agents/main/sessions/`,
+  even when `OPENCLAW_SESSIONS` pointed the watcher somewhere else, and it
+  told every user "Every exchange Rocky has is now auto-captured." It now
+  prints the folder the watcher really reads, and the line says "New
+  exchanges in those sessions are now auto-captured."
 
 ## v4.29.1 — the first release built for PyPI; a fresh install no longer answers 500; a slow write is stored once, not twice; fewer `/health` stalls (2026-12-04)
 

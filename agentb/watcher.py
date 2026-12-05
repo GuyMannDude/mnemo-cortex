@@ -47,10 +47,16 @@ MNEMO_URL = os.environ.get("MNEMO_URL", "http://localhost:50001")
 AGENT_ID = os.environ.get("MNEMO_AGENT_ID", "rocky")
 AUTH_TOKEN = os.environ.get("MNEMO_AUTH_TOKEN", "")
 
-SESSIONS_DIR = Path(os.environ.get(
-    "OPENCLAW_SESSIONS",
-    Path.home() / ".openclaw" / "agents" / "main" / "sessions"
-))
+def sessions_dir(environ=None) -> Path:
+    """The folder the watcher reads; `mnemo-cortex watch` prints this too."""
+    env = os.environ if environ is None else environ
+    return Path(env.get(
+        "OPENCLAW_SESSIONS",
+        Path.home() / ".openclaw" / "agents" / "main" / "sessions"
+    ))
+
+
+SESSIONS_DIR = sessions_dir()
 
 # State file — tracks what we've already ingested
 STATE_DIR = Path.home() / ".agentb" / "watcher"
