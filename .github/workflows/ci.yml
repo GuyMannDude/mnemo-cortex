@@ -10,6 +10,15 @@ on:
   push:
     branches: ["**"]
   pull_request:
+  # Nightly on master: the pip installs take dependencies unpinned, so a
+  # broken new upstream release (opentelemetry-api 1.46.0, 2026-12-04) turns
+  # this red on a day nobody pushes. GitHub runs it on the default branch's
+  # latest commit, in UTC, and may start it late: 04:17 UTC, off the top of
+  # the hour, is 20:17 PST / 21:17 PDT, so the run has finished before a
+  # 22:47 Pacific-time daily read of the results in either season.
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}

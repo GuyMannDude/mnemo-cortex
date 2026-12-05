@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Changed
+- **CI: every CI job now also runs every night on master, and can be
+  started by hand.** CI installs Mnemo's dependencies at their newest allowed
+  versions, as a fresh install does. Until now it only ran when someone
+  pushed, so a new upstream release that breaks a fresh install (as
+  `opentelemetry-api` 1.46.0 did on 2026-12-04) could go unseen for days on a
+  quiet week. The nightly run catches it within a day.
+
 ### Fixed
 - **Install: a fresh install on or after 2026-12-04 answered 500 to every
   request.** `opentelemetry-api` 1.46.0, released that day, made the arguments
