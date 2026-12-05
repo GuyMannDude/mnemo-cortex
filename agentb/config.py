@@ -434,6 +434,14 @@ def _build_persona(name: str, data: dict) -> PersonaConfig:
     )
 
 
+def server_port(cfg: "AgentBConfig", environ=None) -> int:
+    """The port `python -m agentb.server` binds: MNEMO_PORT wins over the
+    config. The server and every CLI line that names its URL read this one
+    function, so a printed URL cannot drift from the bound port."""
+    env = os.environ if environ is None else environ
+    return int(env["MNEMO_PORT"]) if env.get("MNEMO_PORT") else cfg.server.port
+
+
 def load_config(path: Optional[str] = None) -> AgentBConfig:
     config_path = None
     if path:

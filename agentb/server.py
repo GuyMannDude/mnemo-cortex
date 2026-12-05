@@ -49,7 +49,7 @@ from agentb import __version__
 from agentb.config import (
     load_config, AgentBConfig, get_agent_data_dir, get_persona, persona_recall_mode, PersonaConfig,
     validate_agent_id, validate_session_id,
-    ExpansionConfig,
+    ExpansionConfig, server_port,
 )
 from agentb.providers import (PROBE_TIMEOUT_S, create_resilient_reasoning, create_resilient_embedding,
                               probe_embedding_dim, shared_ssl_context)
@@ -3878,6 +3878,6 @@ if __name__ == "__main__":
     import uvicorn
     cfg = load_config()
     assert_safe_auth_posture(cfg)
-    port = int(os.environ["MNEMO_PORT"]) if os.environ.get("MNEMO_PORT") else cfg.server.port
+    port = server_port(cfg)
     uvicorn.run("agentb.server:create_app", factory=True, host=cfg.server.host, port=port,
                 reload=False, log_level=cfg.log_level)

@@ -303,6 +303,14 @@ def _configure_provider(provider: str, role: str) -> dict:
     return config
 
 
+def _local_url() -> str:
+    """URL of the server `start` launches: the same config file and the
+    same MNEMO_PORT rule the server itself binds with."""
+    from agentb.config import load_config, server_port
+    cfg = load_config(str(CONFIG_FILE) if CONFIG_FILE.exists() else None)
+    return f"http://localhost:{server_port(cfg)}"
+
+
 # ─────────────────────────────────────────────
 #  Start
 # ─────────────────────────────────────────────
@@ -331,6 +339,8 @@ def start(foreground, port):
     env["AGENTB_CONFIG"] = str(CONFIG_FILE)
     if port is not None:
         env["MNEMO_PORT"] = str(port)
+    from agentb.config import load_config, server_port
+    bound_port = server_port(load_config(str(CONFIG_FILE)), env)
 
     cmd = [sys.executable, "-m", "agentb.server"]
 
@@ -356,13 +366,14 @@ def start(foreground, port):
             console.print(f"[green]⚡ Mnemo Cortex started![/]")
             console.print(f"  PID:  {proc.pid}")
             console.print(f"  Log:  {LOG_FILE}")
-            console.print(f"  URL:  http://localhost:{port or 50001}")
+            console.print(f"  URL:  http://localhost:{bound_port}")
 
             # Auto-capture gate: start watcher automatically if enabled
             if os.environ.get("MNEMO_AUTO_CAPTURE", "").lower() in ("true", "1", "yes"):
                 if not _is_watcher_running():
                     console.print()
                     console.print("  [green]MNEMO_AUTO_CAPTURE=true → starting session watcher...[/]")
+                    os.environ.setdefault("MNEMO_URL", f"http://localhost:{bound_port}")
                     ctx = click.Context(watch)
                     ctx.invoke(watch, backfill=False, backfill_count=10, foreground=False)
                 else:
@@ -425,7 +436,7 @@ def status():
     # Health check
     try:
         import httpx
-        resp = httpx.get("http://localhost:50001/health", timeout=5.0, verify=shared_ssl_context())
+        resp = httpx.get(f"{_local_url()}/health", timeout=5.0, verify=shared_ssl_context())
         health = resp.json()
 
         status_color = {"ok": "green", "degraded": "yellow", "down": "red"}.get(health["status"], "red")
@@ -521,7 +532,7 @@ def test(agent):
     console.print(BANNER)
     console.print("[bold]Running tests...[/]\n")
 
-    base = "http://localhost:50001"
+    base = _local_url()
     passed = 0
     failed = 0
 
@@ -586,7 +597,8 @@ def watch(backfill, backfill_count, foreground):
         console.print()
 
     env = os.environ.copy()
-    env.setdefault("MNEMO_URL", "http://localhost:50001")
+    if "MNEMO_URL" not in env:
+        env["MNEMO_URL"] = _local_url()
     env.setdefault("MNEMO_AGENT_ID", "rocky")
 
     watcher_script = Path(__file__).parent / "watcher.py"
@@ -677,7 +689,7 @@ def refresh(workspace, output, agent, watch_mode, interval, recent, foreground):
 
     # Detect Mnemo URL
     import httpx
-    mnemo_url = os.environ.get("MNEMO_URL", "http://localhost:50001")
+    mnemo_url = os.environ["MNEMO_URL"] if "MNEMO_URL" in os.environ else _local_url()
     try:
         health = httpx.get(f"{mnemo_url}/health", timeout=3, verify=shared_ssl_context()).json()
         if health.get("status") not in ("ok", "degraded"):

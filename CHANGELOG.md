@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Fixed
+- **CLI: `mnemo-cortex start` printed the wrong URL when the config set
+  another port.** It printed `http://localhost:{--port or 50001}`, so with
+  no `--port` flag and a config `server.port` of, say, 51234, the line
+  named 50001 while the server listened on 51234. `status`, `test`, the
+  watcher's default `MNEMO_URL` and `refresh` also knocked on 50001. They
+  now all use the port the server binds (`MNEMO_PORT` if set, else the
+  config's `server.port`), read through one shared function, and a
+  watcher that `start` launches follows `--port` too.
+
 ## v4.29.1 — the first release built for PyPI; a fresh install no longer answers 500; a slow write is stored once, not twice; fewer `/health` stalls (2026-12-04)
 
 This release tags the 11 entries in this section, all merged to `master` after
