@@ -590,16 +590,19 @@ def watch(backfill, backfill_count, foreground):
         console.print("[yellow]Watcher is already running.[/]")
         return
 
-    if backfill:
-        console.print("[cyan]Backfilling existing sessions...[/]")
-        from agentb.watcher import backfill_sessions
-        backfill_sessions(backfill_count)
-        console.print()
-
     env = os.environ.copy()
     if "MNEMO_URL" not in env:
         env["MNEMO_URL"] = _local_url()
     env.setdefault("MNEMO_AGENT_ID", "rocky")
+
+    if backfill:
+        console.print("[cyan]Backfilling existing sessions...[/]")
+        # Backfill posts from this process through the watcher module's own
+        # MNEMO_URL, read once at import: hand it the URL the watcher gets.
+        import agentb.watcher as watcher
+        watcher.MNEMO_URL = env["MNEMO_URL"]
+        watcher.backfill_sessions(backfill_count)
+        console.print()
 
     watcher_script = Path(__file__).parent / "watcher.py"
     cmd = [sys.executable, str(watcher_script)]

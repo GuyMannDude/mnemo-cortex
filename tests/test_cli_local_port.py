@@ -24,7 +24,11 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "LOG_FILE", tmp_path / "data" / "logs" / "mnemo.log")
     monkeypatch.setattr(cli.time, "sleep", lambda s: None)
     for var in ("MNEMO_PORT", "MNEMO_URL", "MNEMO_AUTO_CAPTURE", "AGENTB_CONFIG"):
-        monkeypatch.delenv(var, raising=False)
+        # setenv first: delenv on an absent name records nothing, and `start`
+        # writes MNEMO_URL into the real os.environ, which would then outlive
+        # the test and leak into every later one.
+        monkeypatch.setenv(var, "placeholder")
+        monkeypatch.delenv(var)
     return cfg
 
 
@@ -133,6 +137,43 @@ def test_watch_keeps_an_explicit_mnemo_url(home, monkeypatch):
     calls = _fake_popen(monkeypatch)
     CliRunner().invoke(cli.main, ["watch"])
     assert calls[0]["MNEMO_URL"] == "http://elsewhere:9"
+
+
+def _record_backfill(monkeypatch):
+    """`watch --backfill` posts from inside the CLI process, through the
+    watcher module's own MNEMO_URL: record what that is at the call."""
+    import agentb.watcher as watcher
+    monkeypatch.setattr(watcher, "MNEMO_URL", "http://localhost:50001")
+    seen = []
+    monkeypatch.setattr(watcher, "backfill_sessions", lambda count: seen.append(watcher.MNEMO_URL))
+    monkeypatch.setattr(cli, "_is_watcher_running", lambda: False)
+    _fake_popen(monkeypatch)
+    return seen
+
+
+def test_watch_backfill_posts_to_the_configured_port(home, monkeypatch):
+    seen = _record_backfill(monkeypatch)
+    out = CliRunner().invoke(cli.main, ["watch", "--backfill"])
+    assert out.exit_code == 0, out.output
+    assert seen == ["http://localhost:51234"]
+
+
+def test_watch_backfill_keeps_an_explicit_mnemo_url(home, monkeypatch):
+    monkeypatch.setenv("MNEMO_URL", "http://elsewhere:9")
+    seen = _record_backfill(monkeypatch)
+    out = CliRunner().invoke(cli.main, ["watch", "--backfill"])
+    assert out.exit_code == 0, out.output
+    assert seen == ["http://elsewhere:9"]
+
+
+def test_start_leaves_no_mnemo_url_behind_for_later_tests(home, monkeypatch):
+    import os
+    monkeypatch.setenv("MNEMO_AUTO_CAPTURE", "true")
+    monkeypatch.setattr(cli, "_is_watcher_running", lambda: False)
+    _start(monkeypatch, "--port", "6000")
+    assert os.environ["MNEMO_URL"] == "http://localhost:6000"
+    monkeypatch.undo()
+    assert "MNEMO_URL" not in os.environ
 
 
 def test_refresh_asks_the_configured_port(home, monkeypatch, tmp_path):

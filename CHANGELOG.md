@@ -20,7 +20,8 @@
   watcher's default `MNEMO_URL` and `refresh` also knocked on 50001. They
   now all use the port the server binds (`MNEMO_PORT` if set, else the
   config's `server.port`), read through one shared function, and a
-  watcher that `start` launches follows `--port` too.
+  watcher that `start` launches follows `--port` too. `watch --backfill`
+  posts its catch-up to the same URL the watcher is given.
 - **CLI: `mnemo-cortex watch` named a folder it might not watch, and a
   fleet nickname.** It always printed `~/.openclaw/agents/main/sessions/`,
   even when `OPENCLAW_SESSIONS` pointed the watcher somewhere else, and it
