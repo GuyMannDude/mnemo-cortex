@@ -41,7 +41,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from agentb.fsutil import atomic_write_bytes, atomic_write_text, locked_record
+from agentb.fsutil import (atomic_write_bytes, atomic_write_text, locked_record,
+                           replace_with_retry)
 
 log = logging.getLogger("agentb.stick")
 
@@ -1009,7 +1010,7 @@ def _copy_verified(src: Path, dst: Path, expect_sha: str) -> None:
     if sha256_file(tmp) != expect_sha:
         tmp.unlink(missing_ok=True)
         raise StickError(f"Readback verify FAILED copying {src} → {dst}")
-    os.replace(tmp, dst)
+    replace_with_retry(tmp, dst)
 
 
 def _transfer(src: Path, dst: Path, expect_sha: str, codec,
@@ -1042,7 +1043,7 @@ def _transfer(src: Path, dst: Path, expect_sha: str, codec,
     if sha256_file(tmp) != out_sha:
         tmp.unlink(missing_ok=True)
         raise StickError(f"Readback verify FAILED copying {src} → {dst}")
-    os.replace(tmp, dst)
+    replace_with_retry(tmp, dst)
     try:   # copy2 semantics: keep source mtime (the conflict tie-break reads it)
         st = src.stat()
         os.utime(dst, (st.st_atime, st.st_mtime))

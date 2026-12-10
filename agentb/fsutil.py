@@ -64,7 +64,7 @@ _REPLACE_FIRST_WAIT_S = 0.01
 _REPLACE_MAX_WAIT_S = 0.1
 
 
-def _replace(src: Path, dst: Path) -> None:
+def replace_with_retry(src: Path, dst: Path) -> None:
     """os.replace, retried on Windows while a reader holds `dst` open."""
     if sys.platform != "win32":
         os.replace(src, dst)
@@ -95,7 +95,7 @@ def atomic_write_text(path: Path, text: str) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(text, encoding="utf-8")
     _fsync_path(tmp)
-    _replace(tmp, path)
+    replace_with_retry(tmp, path)
     _fsync_dir(path.parent)
 
 
@@ -105,7 +105,7 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_bytes(data)
     _fsync_path(tmp)
-    _replace(tmp, path)
+    replace_with_retry(tmp, path)
     _fsync_dir(path.parent)
 
 
