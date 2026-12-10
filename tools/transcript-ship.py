@@ -19,6 +19,9 @@ shipped. A file whose mtime and size match is skipped without reading; one
 whose bytes hash the same is skipped after hashing. A 409 (the server holds
 a different file under that session id) is recorded with the sha, so the
 same bytes are not re-posted every run; the file retries once it changes.
+A file whose only change since its last good ship is appended bookkeeping
+lines (BOOKKEEPING_TYPES) is skipped and its state left as it was, so the next
+real line ships the whole file (SKIP-BOOKKEEPING, counted skipped_bookkeeping).
 
 Capture pauses (item 18c'): every POST carries this machine's clock
 (client_now, ISO) and, with --seat, the seat the root's sessions belong to;
@@ -100,6 +103,37 @@ def ascii_only(text: str) -> str:
     return text.encode("ascii", "replace").decode("ascii")
 
 
+# Line types an app appends to a session file with no turn in it. ALLOW-list:
+# only types proven to be bookkeeping. cost-state = cost/duration totals, the
+# one line a Claude Desktop relaunch appends to every session it holds (S564;
+# probe of 578 real files 2026-12-10: never two without real turns between).
+BOOKKEEPING_TYPES = frozenset({"cost-state"})
+
+
+def bookkeeping_only_append(raw: bytes, prev: dict) -> str | None:
+    """Why `raw` need not be re-sent, or None to send it. Skip only when the
+    last good ship's bytes are unchanged and everything after them is whole,
+    parseable lines of BOOKKEEPING_TYPES. Unsure = send."""
+    size = prev.get("size")
+    if prev.get("status") not in ("archived", "replaced", "unchanged") \
+            or not isinstance(size, int):
+        return None
+    head, tail = raw[:size], raw[size:]
+    if not head.endswith(b"\n") or not tail.endswith(b"\n") \
+            or hashlib.sha256(head).hexdigest() != prev.get("sha256"):
+        return None
+    lines = tail[:-1].split(b"\n")
+    for line in lines:
+        try:
+            obj = json.loads(line)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(obj, dict) or obj.get("type") not in BOOKKEEPING_TYPES:
+            return None
+    types = ", ".join(sorted({json.loads(ln)["type"] for ln in lines}))
+    return f"only {len(lines)} appended bookkeeping line(s) ({types}) since the last ship"
+
+
 def _count_unchanged(prev: dict, key: str, counts: dict) -> None:
     """An unchanged file is 'same' -- unless its last ship was a 409. A conflict
     the archive still holds is not resolved by time passing: report it again
@@ -154,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
 
     counts = {"archived": 0, "replaced": 0, "unchanged": 0, "skipped_same": 0,
               "conflict": 0, "paused": 0, "held_clock": 0, "failed": 0, "would_ship": 0,
-              "gone": 0}
+              "gone": 0, "skipped_bookkeeping": 0}
     redactions = 0
     bad_lines = 0
     down = False
@@ -213,6 +247,13 @@ def main(argv: list[str] | None = None) -> int:
                 if not args.dry_run:
                     save_state(state_path, state)
                 _count_unchanged(prev, key, counts)
+                continue
+            why = bookkeeping_only_append(raw, prev) if prev else None
+            if why:
+                # State is NOT advanced: the next run compares against the
+                # last good ship again, so a real line appended later ships.
+                print(f"SKIP-BOOKKEEPING {key}: {why}")
+                counts["skipped_bookkeeping"] += 1
                 continue
             if args.dry_run:
                 print(f"WOULD SHIP {key} {len(raw)} bytes {spath}")

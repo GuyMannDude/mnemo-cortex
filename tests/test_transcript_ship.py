@@ -302,3 +302,116 @@ def test_old_shipper_session_stays_untrusted_after_new_shipper(app_client, tmp_p
     assert _run(app_client, root, tmp_path / "s.json", "--seat", "cc-cc3") == ship.EXIT_CLEAN
     m = client.get(f"/transcripts/{SID}", params={"agent_id": "cc"}).json()
     assert (m.get("manifest") or m).get("lines_clock_trusted") is False
+
+
+# --- bookkeeping-only appends (snag transcript-ship-timeout-after-desktop-relaunch) ---
+# A Claude Desktop relaunch appends one `cost-state` line to every session it
+# holds; re-sending each whole file for that line ran past the 300 s cron cap.
+
+COST = b'{"type":"cost-state","sessionId":"x","totalCostUSD":1.5}\n'
+REAL = b'{"type":"system","content":"later"}\n'
+
+
+def _shipped_one(app_client, tmp_path, data: bytes | None = None):
+    """One session shipped clean; returns (root, file, state path, its record)."""
+    root = tmp_path / "projects"
+    (root / "proj").mkdir(parents=True)
+    f = root / "proj" / f"{SID}.jsonl"
+    f.write_bytes(specimen() if data is None else data)
+    state = tmp_path / "state.json"
+    assert _run(app_client, root, state) == ship.EXIT_CLEAN
+    return root, f, state, json.loads(state.read_text(encoding="utf-8"))["files"][str(f)]
+
+
+def _posts(app_client, root, state, *extra):
+    seen: list = []
+    rc = _run_spy(app_client, root, state, seen, *extra)
+    return rc, len(seen)
+
+
+def test_bookkeeping_only_append_is_skipped_and_state_kept(app_client, tmp_path, capsys):
+    root, f, state, before = _shipped_one(app_client, tmp_path)
+    capsys.readouterr()
+    f.write_bytes(f.read_bytes() + COST + COST)
+    assert _posts(app_client, root, state) == (ship.EXIT_CLEAN, 0)
+    out = capsys.readouterr().out
+    assert f"SKIP-BOOKKEEPING {SID}" in out and "cost-state" in out
+    assert "skipped_bookkeeping=1" in out
+    assert json.loads(state.read_text(encoding="utf-8"))["files"][str(f)] == before
+
+
+def test_bookkeeping_plus_one_real_line_is_sent(app_client, tmp_path, capsys):
+    root, f, state, _ = _shipped_one(app_client, tmp_path)
+    f.write_bytes(f.read_bytes() + COST + REAL + COST)
+    assert _posts(app_client, root, state) == (ship.EXIT_CLEAN, 1)
+    assert "replaced=1" in capsys.readouterr().out
+
+
+def test_real_line_after_an_earlier_skip_is_sent(app_client, tmp_path, capsys):
+    root, f, state, _ = _shipped_one(app_client, tmp_path)
+    f.write_bytes(f.read_bytes() + COST)
+    assert _posts(app_client, root, state) == (ship.EXIT_CLEAN, 0)
+    f.write_bytes(f.read_bytes() + REAL)
+    assert _posts(app_client, root, state) == (ship.EXIT_CLEAN, 1)
+    assert "replaced=1" in capsys.readouterr().out
+    rec = json.loads(state.read_text(encoding="utf-8"))["files"][str(f)]
+    assert rec["size"] == f.stat().st_size
+
+
+@pytest.mark.parametrize("tail", [
+    b'{"type":"cost-statement"}\n',                 # unknown type
+    b'{"type":"last-prompt","lastPrompt":"x"}\n',   # untimed, but carries content
+    b'{"kind":"cost-state"}\n',                     # no type key
+    b'["cost-state"]\n',                            # not an object
+    COST + b'{"type":"cost-state"',                 # torn last line
+    COST + b'{"type":"cost-state"}',                # whole object, no newline
+    COST + b'{"type":"cost-state"} ',               # the same, trailing space
+    COST + b"\n",                                   # blank line
+    b"[" * 100000 + b"]" * 100000 + b"\n",          # too deep to parse
+], ids=["unknown", "content-untimed", "no-type", "not-object", "torn", "unterminated",
+        "unterminated-space", "blank", "too-deep"])
+def test_anything_but_whole_known_bookkeeping_lines_is_sent(app_client, tmp_path, tail):
+    root, f, state, _ = _shipped_one(app_client, tmp_path)
+    f.write_bytes(f.read_bytes() + tail)
+    assert _posts(app_client, root, state)[1] == 1
+
+
+def test_shrunk_or_rewritten_file_is_sent(app_client, tmp_path):
+    root, f, state, _ = _shipped_one(app_client, tmp_path)
+    data = f.read_bytes()
+    f.write_bytes(data[: data.rfind(b"\n", 0, len(data) - 1) + 1])     # shrunk
+    assert _posts(app_client, root, state)[1] == 1
+    root2, f2, state2, _ = _shipped_one(app_client, tmp_path / "b")
+    data = f2.read_bytes()
+    f2.write_bytes(data.replace(b"Now ship it", b"Now ship IT") + COST)  # earlier bytes changed
+    assert _posts(app_client, root2, state2)[1] == 1
+
+
+def test_append_onto_an_unterminated_last_line_is_sent(app_client, tmp_path):
+    # The last ship ended on a whole JSON line with no newline; the appended
+    # object joins that line, so the earlier line changed: send.
+    root, f, state, rec = _shipped_one(app_client, tmp_path, specimen().rstrip(b"\n"))
+    assert rec["status"] == "archived"
+    f.write_bytes(f.read_bytes() + COST)
+    assert _posts(app_client, root, state)[1] == 1
+
+
+def test_bookkeeping_after_a_conflict_is_sent(tmp_path):
+    raw = specimen() + COST
+    prev = {"size": len(specimen()), "status": "conflict",
+            "sha256": __import__("hashlib").sha256(specimen()).hexdigest()}
+    assert ship.bookkeeping_only_append(raw, prev) is None
+    prev["status"] = "replaced"
+    assert ship.bookkeeping_only_append(raw, prev)
+    prev["size"] = str(prev["size"])          # a hand-edited / corrupt state record
+    assert ship.bookkeeping_only_append(raw, prev) is None
+
+
+def test_dry_run_prints_the_skip_and_its_reason(app_client, tmp_path, capsys):
+    root, f, state, _ = _shipped_one(app_client, tmp_path)
+    capsys.readouterr()
+    f.write_bytes(f.read_bytes() + COST)
+    assert _run(app_client, root, state, "--dry-run") == ship.EXIT_CLEAN
+    out = capsys.readouterr().out
+    assert f"SKIP-BOOKKEEPING {SID}: only 1 appended bookkeeping line(s) (cost-state)" in out
+    assert "would_ship=0" in out and "skipped_bookkeeping=1" in out
