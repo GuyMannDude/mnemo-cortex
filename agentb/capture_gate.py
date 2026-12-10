@@ -145,6 +145,10 @@ class CaptureGate:
     def __init__(self, data_dir: Path):
         self.pause_file = Path(data_dir) / "capture-pause.json"
         self.window_log = Path(data_dir) / "capture-windows.jsonl"
+        # The text of a pause file we cleared but could not delete (Windows:
+        # a reader held it). Read as "no pauses" while the file still holds
+        # exactly that text.
+        self._cleared: Optional[str] = None
 
     # ── window log (append-only; the last record for an id wins) ──
 
@@ -217,7 +221,11 @@ class CaptureGate:
         if not self.pause_file.exists():
             return {}
         try:
-            raw = json.loads(self.pause_file.read_text(encoding="utf-8"))
+            text = self.pause_file.read_text(encoding="utf-8")
+            if self._cleared is not None and text == self._cleared:
+                self._write({})  # one more try at the delete, no wait
+                return {}
+            raw = json.loads(text)
         except Exception as e:
             self._read_ok = False
             # Unreadable state file: fail toward capturing (the system's normal
@@ -250,7 +258,18 @@ class CaptureGate:
 
     def _write(self, pauses: dict) -> None:
         if not pauses:
-            self.pause_file.unlink(missing_ok=True)
+            try:
+                self.pause_file.unlink(missing_ok=True)
+            except PermissionError as e:
+                # Windows refuses the delete while any reader holds the file
+                # (WinError 32). Every caller is on the server's event loop,
+                # so no retry sleep here: remember the text as cleared, and
+                # each later read tries the delete once more.
+                try:
+                    self._cleared = self.pause_file.read_text(encoding="utf-8")
+                except OSError as e2:
+                    log.error(f"capture-pause file neither deleted nor readable ({e2})")
+                log.warning(f"capture-pause file not deleted ({e}) — read as no pauses until it is")
             return
         self.pause_file.parent.mkdir(parents=True, exist_ok=True)
         # Atomic: a reader must never see a half-written file (an unreadable

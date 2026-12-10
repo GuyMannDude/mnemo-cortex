@@ -7,6 +7,7 @@ auto-resumes at expiry without any background thread (lazy watchdog).
 from __future__ import annotations
 
 import json
+import os
 import time
 from unittest.mock import patch
 
@@ -282,3 +283,153 @@ def test_pause_reply_describes_this_pause_not_another_agents(tmp_path):
     assert st["scope"] == "cc" and st["reason"] == "cc quick"
     assert st["remaining_seconds"] <= 5 * 60
     assert st["fleet_wide"] is False
+
+
+# ── The last pause ends but the delete is refused (Windows WinError 32: a
+# reader holds capture-pause.json). Every caller is on the server's event
+# loop, so the gate must not sleep-retry; a refused delete must never fail a
+# capture, never read as paused, and never close a window twice. ──
+
+def _refuse_pause_delete(monkeypatch, gate):
+    """Path.unlink on the pause file raises PermissionError until the
+    returned `release()` is called. Other paths unlink normally."""
+    real = type(gate.pause_file).unlink
+    held = {"on": True}
+
+    def unlink(self, missing_ok=False):
+        if held["on"] and self == gate.pause_file:
+            raise PermissionError(32, "The process cannot access the file because "
+                                      "it is being used by another process")
+        return real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(type(gate.pause_file), "unlink", unlink)
+    return lambda: held.update(on=False)
+
+
+def _count_closes(monkeypatch, gate):
+    calls = []
+    real = gate._close_window
+
+    def spy(wid, key, end_at):
+        calls.append(wid)
+        return real(wid, key, end_at)
+
+    monkeypatch.setattr(gate, "_close_window", spy)
+    return calls
+
+
+def test_resume_with_delete_refused_reads_not_paused(tmp_path, monkeypatch):
+    gate = CaptureGate(tmp_path)
+    gate.pause(minutes=30, reason="key rotation", agent_id="agent-a")
+    release = _refuse_pause_delete(monkeypatch, gate)
+    closes = _count_closes(monkeypatch, gate)
+    st = gate.resume(agent_id="agent-a")                  # must not raise
+    assert st["paused"] is False
+    assert gate.pause_file.exists(), "the refusal was real: the file is still there"
+    assert not gate.is_paused("agent-a"), "a refused delete must not leave the pause on"
+    assert gate.status()["paused"] is False
+    assert gate.windows_for("agent-a") and all(w["end"] is not None for w in gate.windows_for("agent-a")), \
+        "the window stays closed: a refused delete must not reopen it"
+    assert len(closes) == 1, f"_close_window ran {len(closes)} times for one window"
+    release()
+    assert not gate.is_paused("agent-a")
+    assert not gate.pause_file.exists(), "once the holder lets go, the next read deletes it"
+
+
+def test_watchdog_expiry_with_delete_refused_closes_window_once(tmp_path, monkeypatch):
+    gate = CaptureGate(tmp_path)
+    gate.pause(minutes=5, agent_id="agent-a")
+    state = json.loads(gate.pause_file.read_text())
+    state["pauses"]["agent-a"]["resume_at"] = time.time() - 1
+    gate.pause_file.write_text(json.dumps(state))
+    _refuse_pause_delete(monkeypatch, gate)
+    closes = _count_closes(monkeypatch, gate)
+    for _ in range(3):                               # every later request reads it again
+        assert not gate.is_paused("agent-a")
+    assert gate.status()["paused"] is False
+    gate.windows_for("agent-a")
+    assert len(closes) == 1, f"_close_window ran {len(closes)} times for one window"
+    closed = [json.loads(l) for l in gate.window_log.read_text().splitlines()
+              if json.loads(l).get("end") is not None]
+    assert len(closed) == 1, "exactly one close record in the window log"
+
+
+def test_new_pause_after_refused_delete_is_honoured(tmp_path, monkeypatch):
+    gate = CaptureGate(tmp_path)
+    gate.pause(minutes=30, agent_id="agent-a")
+    _refuse_pause_delete(monkeypatch, gate)
+    gate.resume(agent_id="agent-a")
+    assert not gate.is_paused("agent-a")
+    gate.pause(minutes=30, reason="second rotation", agent_id="agent-a")
+    assert gate.is_paused("agent-a"), "a fresh pause must not be ignored as the old cleared file"
+
+
+def test_endpoint_resume_with_delete_refused_answers_200(client, tmp_path, monkeypatch):
+    client.post("/capture/pause", json={"minutes": 30, "agent_id": "agent-a"})
+    pause_file = tmp_path / "capture-pause.json"
+    real = type(pause_file).unlink
+
+    def unlink(self, missing_ok=False):
+        if self == pause_file:
+            raise PermissionError(32, "held")
+        return real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(type(pause_file), "unlink", unlink)
+    r = client.post("/capture/resume", json={"agent_id": "agent-a"})
+    assert r.status_code == 200 and r.json()["paused"] is False
+    assert client.get("/capture/status").json()["paused"] is False
+    r = client.post("/ingest", json={"prompt": "p", "response": "r", "agent_id": "agent-a"})
+    assert r.status_code == 200 and r.json()["status"] == "captured"
+
+
+def _refuse_pause_read_after(monkeypatch, gate, ok_reads):
+    """read_text on the pause file works `ok_reads` times, then is refused."""
+    real = type(gate.pause_file).read_text
+    n = {"reads": 0}
+
+    def read_text(self, *a, **kw):
+        if self == gate.pause_file:
+            n["reads"] += 1
+            if n["reads"] > ok_reads:
+                raise PermissionError(32, "held")
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(type(gate.pause_file), "read_text", read_text)
+
+
+def test_watchdog_with_delete_and_read_refused_does_not_raise(tmp_path, monkeypatch):
+    """A holder that shares no read access: after the watchdog's own read,
+    the delete and the next read are both refused. Neither may escape."""
+    gate = CaptureGate(tmp_path)
+    gate.pause(minutes=5, agent_id="agent-a")
+    state = json.loads(gate.pause_file.read_text())
+    state["pauses"]["agent-a"]["resume_at"] = time.time() - 1
+    gate.pause_file.write_text(json.dumps(state))
+    _refuse_pause_delete(monkeypatch, gate)
+    _refuse_pause_read_after(monkeypatch, gate, ok_reads=1)
+    assert not gate.is_paused("agent-a")
+
+
+def test_resume_with_delete_and_read_refused_does_not_raise(tmp_path, monkeypatch):
+    gate = CaptureGate(tmp_path)
+    gate.pause(minutes=30, agent_id="agent-a")
+    _refuse_pause_delete(monkeypatch, gate)
+    _refuse_pause_read_after(monkeypatch, gate, ok_reads=1)
+    assert gate.resume(agent_id="agent-a")["paused"] is False
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows share-mode hold (WinError 32)")
+def test_windows_reader_holding_pause_file_does_not_block_resume(tmp_path):
+    gate = CaptureGate(tmp_path)
+    gate.pause(minutes=30, agent_id="agent-a")
+    with open(gate.pause_file, encoding="utf-8") as holder:   # no FILE_SHARE_DELETE
+        holder.read()
+        t0 = time.monotonic()
+        st = gate.resume(agent_id="agent-a")
+        took = time.monotonic() - t0
+        assert st["paused"] is False
+        assert gate.pause_file.exists(), "the hold was real: Windows refused the delete"
+        assert not gate.is_paused("agent-a")
+        assert took < 0.5, f"resume took {took:.2f}s: no retry sleep on the event loop"
+    assert not gate.is_paused("agent-a")
+    assert not gate.pause_file.exists(), "released: the next read deletes it"
