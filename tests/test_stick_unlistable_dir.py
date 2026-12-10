@@ -114,11 +114,21 @@ def _verify_passed(monkeypatch):
                         json.loads((stick / "manifest.json").read_text()))
 
 
-def test_unlistable_stick_folder_is_refused_and_the_host_keeps_its_files(tmp_path):
+def test_unlistable_stick_folder_never_costs_the_host_its_files(tmp_path):
+    """POSIX: the files below cannot be opened either, so the sync's opening
+    verify refuses the stick. Windows: a folder that denies listing still
+    opens its files by name, verify passes, and the scan is what stands
+    between that folder and a delete on the host."""
     host, stick = _pad_host(tmp_path)
+    r = None
     with unlistable(stick / "pad" / "locked"):
-        with pytest.raises(StickError):             # the opening verify stops it
-            sync(host, stick, host_id="host-a")
+        try:
+            r = sync(host, stick, host_id="host-a")
+        except StickError:
+            pass
+    if r is not None:
+        assert r.deleted_on_host == [] and r.deleted_on_stick == [], r
+        assert r.skipped == ["pad/locked/"] + BELOW, r
     assert _pad_files(host) == ALL
     r = sync(host, stick, host_id="host-a")
     assert r.skipped == [] and r.deleted_on_host == [], r
