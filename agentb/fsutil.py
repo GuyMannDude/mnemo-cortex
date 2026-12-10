@@ -50,6 +50,39 @@ def _fsync_dir(d: Path) -> None:
         os.close(fd)
 
 
+# Windows refuses os.replace onto a file another handle holds open without
+# FILE_SHARE_DELETE, and Python's open() never asks for it, so any reader of
+# a record (the stick's _scan / _copy_verified, the server's own reads) can
+# make a write fail with PermissionError
+# (snag-mnemo-windows-replace-onto-open-record). A reader holds a record of a
+# few KB for milliseconds, and an on-access virus scan of a fresh file for
+# tens to a few hundred; 1 s covers both with room and still fails loud, with
+# the original error, while a writer blocks at most a second on a stuck
+# reader handle.
+REPLACE_RETRY_DEADLINE_S = 1.0
+_REPLACE_FIRST_WAIT_S = 0.01
+_REPLACE_MAX_WAIT_S = 0.1
+
+
+def _replace(src: Path, dst: Path) -> None:
+    """os.replace, retried on Windows while a reader holds `dst` open."""
+    if sys.platform != "win32":
+        os.replace(src, dst)
+        return
+    deadline = time.monotonic() + REPLACE_RETRY_DEADLINE_S
+    wait = _REPLACE_FIRST_WAIT_S
+    while True:
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise
+            time.sleep(min(wait, left))
+            wait = min(wait * 2, _REPLACE_MAX_WAIT_S)
+
+
 def atomic_write_text(path: Path, text: str) -> None:
     """tmp + fsync + os.replace + dir fsync, so a reader can never see a
     half-written file, a crash mid-write can never destroy the previous
@@ -62,7 +95,7 @@ def atomic_write_text(path: Path, text: str) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(text, encoding="utf-8")
     _fsync_path(tmp)
-    os.replace(tmp, path)
+    _replace(tmp, path)
     _fsync_dir(path.parent)
 
 
@@ -72,7 +105,7 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_bytes(data)
     _fsync_path(tmp)
-    os.replace(tmp, path)
+    _replace(tmp, path)
     _fsync_dir(path.parent)
 
 

@@ -13,6 +13,19 @@
   form. The built package's metadata carries `License-Expression: MIT`.
 
 ### Fixed
+- **Windows: an atomic file write no longer fails while a reader has the
+  file open.** `atomic_write_text` / `atomic_write_bytes` (records, the
+  capture pause file, transcript manifests, stick metadata and others)
+  write a temp file and swap it in with `os.replace`. Windows refuses that
+  swap while any other handle has the file open, and Python's `open()`
+  always opens that way, so a server write of a record the stick sync was
+  reading at that moment failed with `PermissionError`. On Windows the
+  swap is now retried for up to 1 second (`REPLACE_RETRY_DEADLINE_S`),
+  starting at 10 ms and doubling to 100 ms between tries; a file still
+  held open after that raises the `PermissionError`. Other systems are
+  unchanged. Not covered yet: the stick's own copy of a record onto the
+  host (`_copy_verified` / `_transfer`), which still replaces without a
+  retry.
 - **Vector index: a failed open no longer leaves the index file open.**
   If opening a tenant's `vec_index.sqlite` failed partway (loading
   sqlite-vec, the schema step, or the one-time unit-norm migration), the
