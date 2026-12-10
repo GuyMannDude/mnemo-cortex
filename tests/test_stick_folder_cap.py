@@ -55,6 +55,13 @@ def _tree(root: Path) -> str:
     return h.hexdigest()
 
 
+def _says_full(msg: str, tmp_path: Path) -> bool:
+    """Does the error call anything full? The message names the file the OS
+    refused, under tmp_path, so the test's own folder names (a basetemp such
+    as 'btfull', or a long test name) are cut out before looking."""
+    return "full" in msg.replace(str(tmp_path), "<tmp>").lower()
+
+
 def _gen(stick: Path) -> int:
     return json.loads((stick / "manifest.json").read_text())["generation"]
 
@@ -240,7 +247,7 @@ def test_mid_apply_os_error_is_a_stick_error_saying_what_the_os_said(tmp_path, m
     assert "2 of 5 planned stick write(s) had landed (0 of them new file(s))" in msg
     assert "still generation 1" in msg and "resumes" in msg
     assert "TORN" not in msg and "stick repair" not in msg
-    assert "full" not in msg.lower()
+    assert not _says_full(msg, tmp_path)
     assert _gen(stick) == 1 and not (stick / "state" / "lock").exists()
     monkeypatch.undo()
     rep = sync(host, stick, folder_cap=CAP30, **KW)     # resumes, no repair
@@ -425,7 +432,7 @@ def test_a_denied_host_write_never_reads_as_a_full_stick_folder(tmp_path, monkey
     monkeypatch.setattr(stickmod, "_transfer", transfer)
     with pytest.raises(StickApplyError) as ei:
         sync(b, stick, host_id="host-b", pad=False, facts=False, folder_cap=CAP30)
-    assert "errno 13" in str(ei.value) and "full" not in str(ei.value).lower()
+    assert "errno 13" in str(ei.value) and not _says_full(str(ei.value), tmp_path)
 
 
 def test_a_readback_failure_mid_apply_says_failed_with_the_state(tmp_path, monkeypatch):
