@@ -441,7 +441,7 @@ def _on_disk(tmp_path, needle: bytes) -> list:
         if p.suffix == ".gz":
             data = gzip.decompress(data)
         if needle in data:
-            hits.append(str(p))
+            hits.append(p.as_posix())   # '/' on every OS, so the "/sessions/" filters match on Windows
     return hits
 
 

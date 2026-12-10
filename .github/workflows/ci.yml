@@ -49,9 +49,10 @@ jobs:
         # hours; now the culprit test fails loudly by name with a stack dump.
         run: pytest tests/ -v --timeout=180 --timeout-method=thread
 
-  # The dreamer's git-sync check matches paths (case, slashes, short names)
-  # that only Windows spells differently. Real git on a real Windows runner,
-  # this one test file only.
+  # The FULL suite on a real Windows runner (the Mnemo host is Windows). It
+  # used to run a hand-picked list of files, so CI green never meant Windows
+  # green (snag-mnemo-windows-ci-runs-a-subset). POSIX-only tests skip on nt
+  # by name and reason. The job id keeps its old name so check names hold.
   dream-git-sync-windows:
     runs-on: windows-latest
     steps:
@@ -65,46 +66,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
-      - name: Run git-sync tests
-        run: pytest tests/test_dream_git_sync.py -v --timeout=180 --timeout-method=thread
-      # msvcrt.locking, two real processes (snag-mnemo-cross-process-record-writers).
-      - name: Run cross-process record lock tests
-        if: success() || failure()
-        run: pytest tests/test_cross_process_lock.py -v --timeout=180 --timeout-method=thread
-      # Throwaway read tenants: sqlite handles closed before the temp dir is
-      # removed (Windows refuses to delete an open file; snag-mnemo-read-creates-tenant).
-      - name: Run read-never-creates-tenant tests
-        if: success() || failure()
-        run: pytest tests/test_read_never_creates_tenant.py -v --timeout=180 --timeout-method=thread
-      # The stick's per-folder entry cap: file-system detection through
-      # GetVolumeInformationW, and the toast's PowerShell quoting
-      # (snag-stick-fat32-dir-entry-limit).
-      - name: Run stick folder-cap tests
-        if: success() || failure()
-        run: pytest tests/test_stick_folder_cap.py -v --timeout=180 --timeout-method=thread
-      # A sync stopped right after any one stick write resumes and ends where
-      # an uncrashed sync ends; the plan marker's rules. Windows replaces and
-      # unlinks files its own way (the host that was stranded runs Windows).
-      - name: Run stick crash-resume tests
-        if: success() || failure()
-        run: >-
-          pytest tests/test_stick_crash_resume.py tests/test_stick_plan_marker.py
-          -v --timeout=180 --timeout-method=thread
-      # The schema-2 move is os.replace on a FAT/exFAT stick, and a stick
-      # may first move on a Windows host (#7384 C3).
-      - name: Run stick shards tests
-        if: success() || failure()
-        run: pytest tests/test_stick_shards.py -v --timeout=180 --timeout-method=thread
-      # A closed server holds no lock-file handle, so its tenant dir can move
-      # (snag-mnemo-record-lock-handle-blocks-data-dir-move-windows). The one
-      # deselected test fails on Windows for an older reason
-      # (snag-mnemo-windows-ci-runs-a-subset), not this one.
-      - name: Run moved-data-dir tests
-        if: success() || failure()
-        run: >-
-          pytest tests/test_record_lock_release.py tests/test_recall_drops_orphans.py
-          tests/test_vec_orphan_count.py tests/test_vec_orphan_prune.py -v --timeout=180 --timeout-method=thread
-          --deselect tests/test_vec_orphan_count.py::test_count_orphans_checks_each_miss_against_the_disk
+      # Covers what the old per-file steps ran: git-sync paths, msvcrt record
+      # lock, read-never-creates-tenant, stick folder cap / crash resume / plan
+      # marker / shards, record-lock release + moved data dir.
+      - name: Run test suite (full, Windows)
+        run: pytest tests/ -v -rs --timeout=180 --timeout-method=thread
 
   # Every MCP client talks to Mnemo through this bridge. Its unit tests need no
   # Mnemo server; test.js is the live integration test and is NOT run here

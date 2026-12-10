@@ -249,7 +249,8 @@ def test_422_with_a_window_lands_nothing_and_spools(world, monkeypatch, capsys):
     assert len(spool) == 1
     held = json.loads(spool[0].read_text())
     assert "spooled-0" in held["summary"] and held["event_span"] == MS_SPAN
-    assert oct(spool[0].stat().st_mode & 0o777) == "0o600"
+    if os.name != "nt":   # Windows chmod sets only the read-only bit; the profile ACL keeps the spool private there
+        assert oct(spool[0].stat().st_mode & 0o777) == "0o600"
     err = capsys.readouterr().err
     assert "422 field event_span" in err and str(spool[0]) in err and "NOT re-sent" in err
     assert state(mod)["spool_422"]["count"] == 1
@@ -310,6 +311,8 @@ def run_watchdog(tmp_path, offset: Path, sessions: Path) -> subprocess.Completed
 
 @pytest.fixture
 def wd(tmp_path):
+    if os.name == "nt":
+        pytest.skip("mnemo-cc-sync-watchdog.sh is a POSIX shell script (systemctl, ':' PATH); not run on Windows")
     sessions = tmp_path / "projects" / "A"
     sessions.mkdir(parents=True)
     f = sessions / "s1.jsonl"
@@ -432,5 +435,6 @@ def test_422_outcome_is_persisted_before_the_tick_ends(world, monkeypatch):
     monkeypatch.setattr(mod, "save_state", lambda st: (saves.append(json.loads(json.dumps(st))), real_save(st)))
     mod.main(force=True)
     assert len(saves) >= 2, "a save before the tick's final one"
-    entry = saves[0]["files"]["A/aaaa0012.jsonl"]
+    key = str((mod.SESSIONS_DIR / "A" / "aaaa0012.jsonl").relative_to(mod.SESSIONS_DIR))  # the product's key
+    entry = saves[0]["files"][key]
     assert entry["byte_offset"] > 0, "offset saved right after the 422 outcome"

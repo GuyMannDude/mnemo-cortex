@@ -92,7 +92,7 @@ def test_init_wizard_paths_and_defaults():
     from agentb import cli
     from agentb.config import AgentBConfig, DEFAULT_CONFIG_PATHS, _apply_defaults
     home = str(Path.home())
-    tilde = lambda p: str(p).replace(home, "~", 1)
+    tilde = lambda p: Path(str(p).replace(home, "~", 1)).as_posix()   # docs spell paths with '/'
 
     wiz = PATHS["init_wizard"]
     assert tilde(cli.CONFIG_FILE) == wiz["config"]

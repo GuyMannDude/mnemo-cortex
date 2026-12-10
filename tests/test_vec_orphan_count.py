@@ -20,6 +20,7 @@ import shutil
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from agentb.config import (
@@ -62,7 +63,12 @@ def test_count_orphans_checks_each_miss_against_the_disk(tmp_path):
     memory.mkdir()
     (memory / "here.json").write_text("{}")
     (memory / "dir.json").mkdir()                          # a name in the folder, no record
-    (memory / "broken.json").symlink_to(tmp_path / "nowhere.json")
+    try:
+        (memory / "broken.json").symlink_to(tmp_path / "nowhere.json")
+    except OSError as e:
+        if getattr(e, "winerror", None) == 1314:   # Windows: symlinks need Developer Mode or admin
+            pytest.skip("os.symlink not permitted for this Windows user (WinError 1314)")
+        raise
     elsewhere = tmp_path / "other" / "kept.json"
     elsewhere.parent.mkdir()
     elsewhere.write_text("{}")
