@@ -354,8 +354,16 @@ class VecStore:
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = self._connect()
-        self._ensure_schema()
-        self._ensure_unit_norm()
+        try:
+            self._ensure_schema()
+            self._ensure_unit_norm()
+        except BaseException:
+            # A half-built store is never returned, so nothing would call
+            # close(); on Windows the open handle pins the index file
+            # (snag-mnemo-vecstore-init-leaks-connection). close() never
+            # raises, so the original error is the one the caller sees.
+            self.close()
+            raise
 
     def _connect(self) -> sqlite3.Connection:
         # FastAPI lifespan setup and request handling may run on different
@@ -363,10 +371,17 @@ class VecStore:
         # sqlite is built in serialized mode; permit the connection to follow
         # the app while bounded dedup queries use their own worker connection.
         conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.enable_load_extension(True)
-        sqlite_vec.load(conn)
-        conn.enable_load_extension(False)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.enable_load_extension(True)
+            sqlite_vec.load(conn)
+            conn.enable_load_extension(False)
+        except BaseException:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            raise
         return conn
 
     def _ensure_unit_norm(self) -> int:

@@ -13,6 +13,13 @@
   form. The built package's metadata carries `License-Expression: MIT`.
 
 ### Fixed
+- **Vector index: a failed open no longer leaves the index file open.**
+  If opening a tenant's `vec_index.sqlite` failed partway (loading
+  sqlite-vec, the schema step, or the one-time unit-norm migration), the
+  half-opened store was never returned, so its sqlite connection stayed
+  open until garbage collection. On Windows that kept the file locked, so
+  the tenant folder could not be renamed or removed after the error. The
+  connection is now closed before the error is raised.
 - **CLI: `mnemo-cortex start` printed the wrong URL when the config set
   another port.** It printed `http://localhost:{--port or 50001}`, so with
   no `--port` flag and a config `server.port` of, say, 51234, the line
