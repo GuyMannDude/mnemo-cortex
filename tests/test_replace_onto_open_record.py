@@ -105,3 +105,39 @@ def test_control_other_os_errors_are_not_retried(tmp_path, monkeypatch):
     with pytest.raises(FileNotFoundError):
         atomic_write_text(p, '{"v": "new"}')
     assert len(calls) == 1
+
+
+# ── unlink_with_retry: the delete twin (CC #8014) ──
+
+def test_unlink_with_retry_rides_out_a_brief_reader(tmp_path, monkeypatch):
+    p = _record(tmp_path)
+    refusals, real_unlink = [], fsutil.os.unlink
+
+    def unlink(target, *a, **k):
+        try:
+            return real_unlink(target, *a, **k)
+        except PermissionError:
+            refusals.append(target)
+            raise
+
+    monkeypatch.setattr(fsutil.os, "unlink", unlink)
+    f = open(p, "rb")
+    threading.Timer(0.15, f.close).start()             # a reader done in 150 ms
+    try:
+        fsutil.unlink_with_retry(p)
+    finally:
+        time.sleep(0.2)
+        f.close()
+    assert not p.exists()
+    if sys.platform == "win32":
+        assert refusals, "the reader never blocked the delete; the test proved nothing"
+
+
+def test_control_unlink_missing_ok_and_other_errors_are_not_retried(tmp_path, monkeypatch):
+    gone = tmp_path / "never-there.json"
+    fsutil.unlink_with_retry(gone, missing_ok=True)    # no error, as Path.unlink
+    sleeps = []
+    monkeypatch.setattr(fsutil.time, "sleep", lambda s: sleeps.append(s))
+    with pytest.raises(FileNotFoundError):
+        fsutil.unlink_with_retry(gone)
+    assert sleeps == []

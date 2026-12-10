@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Optional
 
 from agentb.fsutil import (atomic_write_bytes, atomic_write_text, locked_record,
-                           replace_with_retry)
+                           replace_with_retry, unlink_with_retry)
 
 log = logging.getLogger("agentb.stick")
 
@@ -1253,7 +1253,7 @@ def sync_channel(
                 report.deleted_on_stick.append(f"{ch.name}/{rel}")
             elif kind == "del_host":                        # stick deleted → host
                 if not dry_run:
-                    hp.unlink(missing_ok=True)
+                    unlink_with_retry(hp, missing_ok=True)
                 report.deleted_on_host.append(f"{ch.name}/{rel}")
             elif kind == "conflict":
                 entry = _resolve_conflict(ch, rel, h, s, ver, manifest_files,

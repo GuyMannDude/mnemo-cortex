@@ -58,22 +58,24 @@ def _fsync_dir(d: Path) -> None:
 # few KB for milliseconds, and an on-access virus scan of a fresh file for
 # tens to a few hundred; 1 s covers both with room and still fails loud, with
 # the original error, while a writer blocks at most a second on a stuck
-# reader handle.
+# reader handle. Deleting a file that is open fails the same way (WinError
+# 32), so unlink_with_retry shares the deadline and the waits.
 REPLACE_RETRY_DEADLINE_S = 1.0
 _REPLACE_FIRST_WAIT_S = 0.01
 _REPLACE_MAX_WAIT_S = 0.1
 
 
-def replace_with_retry(src: Path, dst: Path) -> None:
-    """os.replace, retried on Windows while a reader holds `dst` open."""
+def _retry_while_held(op: Callable[[], None]) -> None:
+    """Run `op`; on Windows, retry it on PermissionError until
+    REPLACE_RETRY_DEADLINE_S, then raise that error. Elsewhere: once."""
     if sys.platform != "win32":
-        os.replace(src, dst)
+        op()
         return
     deadline = time.monotonic() + REPLACE_RETRY_DEADLINE_S
     wait = _REPLACE_FIRST_WAIT_S
     while True:
         try:
-            os.replace(src, dst)
+            op()
             return
         except PermissionError:
             left = deadline - time.monotonic()
@@ -81,6 +83,16 @@ def replace_with_retry(src: Path, dst: Path) -> None:
                 raise
             time.sleep(min(wait, left))
             wait = min(wait * 2, _REPLACE_MAX_WAIT_S)
+
+
+def replace_with_retry(src: Path, dst: Path) -> None:
+    """os.replace, retried on Windows while a reader holds `dst` open."""
+    _retry_while_held(lambda: os.replace(src, dst))
+
+
+def unlink_with_retry(path: Path, *, missing_ok: bool = False) -> None:
+    """Path.unlink, retried on Windows while a reader holds `path` open."""
+    _retry_while_held(lambda: Path(path).unlink(missing_ok=missing_ok))
 
 
 def atomic_write_text(path: Path, text: str) -> None:

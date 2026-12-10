@@ -27,15 +27,23 @@
   encrypted, in both directions, conflict backups included) now use the
   same retry (`fsutil.replace_with_retry`), so a pull that lands a changed
   record on the host no longer stops part-way because the server was
-  reading that record. Not covered yet, each still replacing, renaming or
-  deleting the file with no retry: a pull that deletes a host record; the
-  trajectory `recall_stats.json` (a failed write there is logged and the
-  recall goes uncounted); Passport's YAML writes; the capture gate's
-  removal of an empty pause file; the stick's layout move between folders
-  on the stick itself; and state files that only an outside program
-  (a virus scanner or a backup tool) would hold open, such as the
-  watcher's position file, the transcript shipper's state file and the
-  vector index's pending list.
+  reading that record. A pull that deletes a host record (deleted on the
+  other host) retries the delete the same way (`fsutil.unlink_with_retry`,
+  same deadline and waits): Windows refuses to delete a file that is open
+  (WinError 32), and the sync used to stop there. A reader still holding
+  the record after the deadline still stops the sync, loudly: the record
+  stays on the host and the stick's manifest keeps its generation, the
+  error says how many of the pass's stick writes had already landed, and
+  the next sync after the reader lets go resumes and finishes the delete.
+  Not covered yet, each still replacing, renaming or deleting the file
+  with no retry: the trajectory `recall_stats.json` (a failed write there
+  is logged and the recall goes uncounted); Passport's YAML writes; the
+  capture gate's removal of an empty pause file; the stick's layout move
+  between folders on the stick itself; and files that only an outside
+  program (a virus scanner or a backup tool) would hold open, such as the
+  stick-side delete of a record deleted on the host, the watcher's
+  position file, the transcript shipper's state file and the vector
+  index's pending list.
 - **Vector index: a failed open no longer leaves the index file open.**
   If opening a tenant's `vec_index.sqlite` failed partway (loading
   sqlite-vec, the schema step, or the one-time unit-norm migration), the
