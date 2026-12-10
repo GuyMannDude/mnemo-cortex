@@ -574,13 +574,17 @@ def repair_manifest(stick: Path,
                 for rel, sha in _scan_stick(tenant / sub, pat, sharded,
                                             unreadable=miss).items():
                     add(f"memories/{tenant.name}/{sub}/{sr(rel)}", sha)
-                bad.update({f"memories/{tenant.name}/{sub}/{sr(r)}": w
+                bad.update({f"memories/{tenant.name}/{sub}/"
+                            f"{'' if r == '/' else sr(r)}": w
                             for r, w in miss.items()})
     for prefix in ("pad", "facts"):
         miss = {}
         for rel, sha in _scan(stick / prefix, "**/*", unreadable=miss).items():
             add(f"{prefix}/{rel}", sha)
-        bad.update({f"{prefix}/{r}": w for r, w in miss.items()})
+        bad.update({f"{prefix}/{'' if r == '/' else r}": w
+                    for r, w in miss.items()})
+    # a folder the repair could not list hides every entry filed below it
+    bad = _spread_unreadable(bad, old_files)
     for rel, why in bad.items():
         if isinstance(old_files.get(rel), dict):
             files[rel] = old_files[rel]
@@ -916,11 +920,24 @@ def _scan(root: Path, pattern: str, transform=None,
     raising. The caller must then treat that path as UNKNOWN, never as
     absent: an absent host file is what a delete looks like
     (snag-stick-watch-permissionerror-scan). Without the dict the error
-    raises, as before."""
+    raises, as before.
+
+    A FOLDER the scan cannot list is named the same way, under a key that
+    ends in "/" ("/" alone = root itself). Nothing below it was seen, so
+    the caller must spread it over every path it knows there
+    (_spread_unreadable)."""
     if not root.is_dir():
         return {}
     out = {}
-    it = root.rglob(pattern[3:]) if pattern.startswith("**/") else root.glob(pattern)
+    recursive = pattern.startswith("**/")
+    # glob and rglob drop a folder they cannot list without an error, and a
+    # file missing from the scan is what a delete looks like
+    # (snag-stick-scan-unreadable-subdir-reads-as-delete). List first, loudly.
+    for d, e in _unlistable_dirs(root, recursive).items():
+        if unreadable is None:
+            raise e
+        unreadable[d] = _os_reason(e)
+    it = root.rglob(pattern[3:]) if recursive else root.glob(pattern)
     for p in sorted(it):
         if p.name.endswith(".tmp"):
             continue
@@ -937,6 +954,46 @@ def _scan(root: Path, pattern: str, transform=None,
             unreadable[p.relative_to(root).as_posix()] = _os_reason(e)
             continue
         out[p.relative_to(root).as_posix()] = sha
+    return out
+
+
+def _unlistable_dirs(root: Path, recursive: bool) -> dict[str, OSError]:
+    """Folders under root (root included) that cannot be listed, as
+    "<relpath>/" → the error ("/" = root itself). recursive=False looks at
+    root only, as a plain glob does."""
+    bad: dict[str, OSError] = {}
+
+    def note(e: OSError) -> None:
+        try:
+            rel = Path(e.filename).relative_to(root).as_posix() if e.filename else "."
+        except ValueError:
+            rel = "."
+        bad["/" if rel == "." else rel + "/"] = e
+
+    if recursive:
+        for _ in os.walk(root, onerror=note):
+            pass
+    else:
+        try:
+            with os.scandir(root):
+                pass
+        except OSError as e:
+            note(e)
+    return bad
+
+
+def _spread_unreadable(bad: dict[str, str], known) -> dict[str, str]:
+    """bad (relpath → reason, from _scan) plus every path in `known` that
+    lies BELOW an unreadable one. What could not be read hides everything
+    under it: those paths are unknown this pass, never absent. A path named
+    in its own right keeps its own reason."""
+    out = dict(bad)
+    for k, why in bad.items():
+        prefix = "" if k == "/" else k if k.endswith("/") else k + "/"
+        where = "the folder itself" if k == "/" else f"below {k}"
+        for rel in known:
+            if rel.startswith(prefix) and rel not in out:
+                out[rel] = f"{why}, {where}"
     return out
 
 
@@ -958,6 +1015,12 @@ def _scan_stick(root: Path, pattern: str, sharded: bool,
         for rel, sha in _scan(d, pattern, unreadable=miss).items():
             if shard_of(rel) == d.name:
                 out[rel] = sha
+        if miss and "/" in miss:
+            # every record filed under this folder is unknown, and they
+            # share no path prefix to skip by: stop, by name
+            raise StickError(f"the stick folder {d} cannot be listed "
+                             f"({miss['/']}); its records cannot be told "
+                             "from deleted ones, so this pass stops here.")
         if miss:
             unreadable.update({r: w for r, w in miss.items()
                                if shard_of(r) == d.name})
@@ -1114,6 +1177,9 @@ def sync_channel(
                  unreadable=host_bad)
     stick_root = ch.stick_dir
     stick = _scan_stick(stick_root, ch.glob, ch.sharded, unreadable=stick_bad)
+    known = set(host) | set(stick) | set(base)
+    host_bad = _spread_unreadable(host_bad, known)
+    stick_bad = _spread_unreadable(stick_bad, known)
     # A file either side could not read is UNKNOWN this pass, not absent:
     # left out of the scan it would read as a delete (host_dels below, then
     # del_stick unlinks the stick's copy). It is skipped like a file the
