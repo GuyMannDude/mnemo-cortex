@@ -415,3 +415,103 @@ def test_dry_run_prints_the_skip_and_its_reason(app_client, tmp_path, capsys):
     out = capsys.readouterr().out
     assert f"SKIP-BOOKKEEPING {SID}: only 1 appended bookkeeping line(s) (cost-state)" in out
     assert "would_ship=0" in out and "skipped_bookkeeping=1" in out
+
+
+# --- quick fail on a dead link (snag transcript-ship-timeout-after-desktop-relaunch) ---
+# One transport error (timeouts included) ends the run: the next file would
+# only hang on the same dead link while the cron cap runs out with no summary.
+
+FOUR = [f"{i:08d}-0000-4000-8000-000000000000" for i in range(1, 5)]
+
+
+def _four(tmp_path) -> Path:
+    root = tmp_path / "projects"
+    (root / "proj").mkdir(parents=True)
+    for sid in FOUR:
+        (root / "proj" / f"{sid}.jsonl").write_bytes(specimen(sid))
+    return root
+
+
+class _Failing(_Shared):
+    """Posts through to the real app, except the Nth one, which `fail` decides."""
+
+    def __init__(self, client, seen, nth, fail):
+        super().__init__(client)
+        real = client.post
+
+        def post(url, **kw):
+            seen.append((kw.get("params") or {}).get("session_id"))
+            if len(seen) == nth:
+                return fail()
+            return real(url, **kw)
+        self.post = post
+
+
+def _run_failing(app_client, root, state, nth, fail, *extra):
+    client, _ = app_client
+    seen: list = []
+    with patch.object(ship.httpx, "Client",
+                      lambda base_url, timeout: _Failing(client, seen, nth, fail)):
+        rc = ship.main(["--root", str(root), "--agent", "cc", "--host", "igor",
+                        "--server", "http://testserver", "--state", str(state), *extra])
+    return rc, seen
+
+
+def _raise(exc):
+    def fail():
+        raise exc
+    return fail
+
+
+@pytest.mark.parametrize("exc", [
+    ship.httpx.ConnectError("link down"),
+    ship.httpx.ReadTimeout("no answer"),
+], ids=["connect-error", "read-timeout"])
+def test_transport_error_stops_the_run(app_client, tmp_path, capsys, exc):
+    root = _four(tmp_path)
+    state = tmp_path / "state.json"
+    rc, seen = _run_failing(app_client, root, state, 2, _raise(exc))
+    assert seen == FOUR[:2], "no request after the transport error"
+    assert rc == ship.EXIT_PARTIAL                    # file 1 shipped: partial, not down
+    cap = capsys.readouterr()
+    assert f"STOP {FOUR[1]}: transport error, 2 candidate(s) left for the next run" in cap.err
+    assert "archived=1" in cap.out and "failed=1" in cap.out and "candidates=4" in cap.out
+    saved = json.loads(state.read_text(encoding="utf-8"))["files"]
+    assert {Path(p).stem for p in saved} == {FOUR[0]}, "unsent files stay out of state"
+
+
+def test_transport_error_on_the_first_file_is_down(app_client, tmp_path, capsys):
+    rc, seen = _run_failing(app_client, _four(tmp_path), tmp_path / "s.json", 1,
+                            _raise(ship.httpx.ReadTimeout("no answer")))
+    assert seen == FOUR[:1] and rc == ship.EXIT_DOWN
+    assert "summary: " in capsys.readouterr().out
+
+
+def test_http_500_does_not_stop_the_run(app_client, tmp_path, capsys):
+    rc, seen = _run_failing(app_client, _four(tmp_path), tmp_path / "s.json", 2,
+                            lambda: ship.httpx.Response(500, text="boom"))
+    assert seen == FOUR and rc == ship.EXIT_PARTIAL
+    out = capsys.readouterr().out
+    assert "archived=3" in out and "failed=1" in out
+
+
+def _built_timeout(app_client, tmp_path, *extra):
+    client, _ = app_client
+    got = {}
+
+    def build(base_url, timeout):
+        got["t"] = timeout
+        return _Shared(client)
+    with patch.object(ship.httpx, "Client", build):
+        ship.main(["--root", str(_four(tmp_path)), "--agent", "cc", "--host", "igor",
+                   "--server", "http://testserver", "--state", str(tmp_path / "s.json"),
+                   *extra])
+    return got["t"]
+
+
+def test_client_timeout_is_split(app_client, tmp_path):
+    t = _built_timeout(app_client, tmp_path)
+    assert isinstance(t, ship.httpx.Timeout)
+    assert (t.connect, t.read, t.write, t.pool) == (10, 120, 30, 10)
+    t = _built_timeout(app_client, tmp_path / "b", "--timeout", "77", "--connect-timeout", "4")
+    assert (t.connect, t.read) == (4, 77)

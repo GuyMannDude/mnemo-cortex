@@ -33,6 +33,14 @@ the run says so and exits 1. The other two holds (an unfinished last line; a
 trailing run of untimed lines a window may still reach) wait for the file to
 grow, as before.
 
+Dead link: the first transport error (connect failure or timeout) ends the
+run. The next file would only hang on the same link while the cron cap runs
+out with no summary line; the files not reached keep their state and ship on
+the next run (STOP). An HTTP-level failure (non-200, 409, paused) is the
+server answering, so the run goes on to the next file. --timeout is the wait
+for the server's answer to one upload; connecting is capped by
+--connect-timeout.
+
 Environment:
   MNEMO_URL          default for --server (else http://127.0.0.1:50001)
   MNEMO_AUTH_TOKEN   sent as X-API-KEY when set
@@ -160,7 +168,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--server", default=os.environ.get("MNEMO_URL", "http://127.0.0.1:50001"))
     ap.add_argument("--state", default=None,
                     help="state JSON (default ~/.mnemo-transcript-ship-<agent>-<host>.json)")
-    ap.add_argument("--timeout", type=float, default=300.0, help="per-request seconds")
+    ap.add_argument("--timeout", type=float, default=120.0,
+                    help="seconds to wait for the server's answer to one upload")
+    ap.add_argument("--connect-timeout", type=float, default=10.0,
+                    help="seconds to wait for the connection")
     ap.add_argument("--dry-run", action="store_true",
                     help="list what would ship; send nothing, write no state")
     args = ap.parse_args(argv)
@@ -200,7 +211,9 @@ def main(argv: list[str] | None = None) -> int:
 
     client = None
     if not args.dry_run:
-        client = httpx.Client(base_url=args.server.rstrip("/"), timeout=args.timeout)
+        timeout = httpx.Timeout(connect=args.connect_timeout, read=args.timeout,
+                                write=30.0, pool=10.0)
+        client = httpx.Client(base_url=args.server.rstrip("/"), timeout=timeout)
         try:
             client.get("/health", timeout=15).raise_for_status()
         except httpx.HTTPError as e:
@@ -210,7 +223,7 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_DOWN
 
     try:
-        for path, key in candidates:
+        for i, (path, key) in enumerate(candidates):
             spath = str(path)
             try:
                 st = path.stat()
@@ -272,7 +285,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"FAIL {key}: {ascii_only(str(e))}", file=sys.stderr)
                 counts["failed"] += 1
                 down = True
-                continue
+                print(f"STOP {key}: transport error, {len(candidates) - i - 1} "
+                      f"candidate(s) left for the next run", file=sys.stderr)
+                break
 
             if resp.status_code == 409:
                 detail = resp.json().get("detail", {}) if resp.headers.get(
