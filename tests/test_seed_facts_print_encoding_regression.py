@@ -62,8 +62,11 @@ def _run(url: str, tmp_path: Path, encoding: str) -> subprocess.CompletedProcess
         f"  - entity: {e}\n    attribute: port\n    value: \"{i}\"\n"
         f"    evidence_source: \"test:{i}\"\n" for i, e in enumerate(ENTITIES)),
         encoding="utf-8")
+    # HOME stays the temp dir; the parent's import path goes along, so a
+    # python whose httpx/yaml live in the user site (~/.local) still finds them.
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path),
-           "USERPROFILE": str(tmp_path), "PYTHONIOENCODING": encoding}
+           "USERPROFILE": str(tmp_path), "PYTHONIOENCODING": encoding,
+           "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
     if "SYSTEMROOT" in os.environ:     # a Windows child cannot start its sockets without it
         env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     return subprocess.run([sys.executable, str(SEED), "--yaml", str(seed), "--mnemo-url", url],
