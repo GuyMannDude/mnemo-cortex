@@ -58,8 +58,29 @@ The exact config syntax varies by host — see the host-specific README in the s
 | `BRAIN_DIR` | `~/mnemo-plan/brain` | Optional. Brain repo for `read_brain_file` / `write_brain_file` / lane-aware boot. Tools skip silently when the dir doesn't exist. |
 | `MNEMO_LANE` | *(none)* | Optional. Lane file to boot from, when it is not named after `MNEMO_AGENT_ID` — for an agent that shares a tenant with another agent but keeps its own lane (e.g. `MNEMO_AGENT_ID=cc` + `MNEMO_LANE=cc2-igor2.md`). Also decides which protected lane `write_brain_file` lets you write. |
 | `MNEMO_SEAT` | the session prefix | Optional. Which seat of the tenant this bridge is, for capture pauses (`[A-Za-z0-9_.-]`, 1-64). Default = `MNEMO_AGENT_ID`, plus `-` and the `MNEMO_LANE` file name up to its first `-` or `.` when that differs from the agent id (`cc` + `cc3-igor.md` = `cc-cc3`; no lane = `cc`). Sent on every write, pause and resume; the pause reply prints it. A pause then covers this seat and writers that send no seat, not other seats that send theirs. An unusable value sends no seat (every pause on the tenant covers the bridge). The jsonl sync's `MNEMO_CC_SEATS` must name the same seat for this session's folder. |
+| `MNEMO_DEPLOYED_HEAD_FILE` | `~/.config/agentb-server/deployed-head` | Optional. The record of the commit you deployed, for the deployed-head check below. The check is off unless this is set or a file exists at the default path. |
 | `WIKI_DIR` | `~/wiki` | Optional. Wiki dir for `wiki_*` tools. Tools skip silently when the dir doesn't exist. |
 | `DREAM_DIR` | `~/.agentb/dreams` | Optional. Dream brief location for `agent_startup` to surface in session boot. |
+
+## Deployed-head check (optional)
+
+If you run the bridge straight from a git checkout, a branch checked out there
+is what every client gets the next time it starts the bridge. The deployed-head
+check catches that. Your deploy step writes the commit it deployed (the 40-hex
+sha, e.g. `git rev-parse HEAD > ~/.config/agentb-server/deployed-head`) to a
+record file; once per process, after the client connects, the bridge compares
+it with the checkout's HEAD and its tracked changes.
+
+- **Opt in** by creating the record at `~/.config/agentb-server/deployed-head`,
+  or point `MNEMO_DEPLOYED_HEAD_FILE` at it. With neither, the check is off and
+  silent. With the variable set but no file, it reports NO-RECORD.
+- **It never refuses.** The bridge always starts and serves. On MISMATCH or
+  DIRTY (tracked changes), and when it cannot confirm (NO-RECORD, GIT-FAILED,
+  or CHECK-FAILED if the check itself fails), it writes one `DEPLOYED-HEAD …`
+  line to stderr (your client's log) and puts one loud line at the top of the
+  `agent_startup` boot.
+  On MATCH the boot header shows `Deployed head: MATCH <sha>`.
+- Re-write the record after every deploy and every rollback, before the restart.
 
 ## Heads-up: old path is back-compat only
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- MCP bridge 2.44.0: an optional deployed-head check. With a record of the deployed commit (`MNEMO_DEPLOYED_HEAD_FILE`, else `~/.config/agentb-server/deployed-head`), the bridge compares it with the checkout it runs from once per start and says so on stderr and at the top of `agent_startup` when they differ or the checkout has tracked changes. It never refuses to start; with no record it is off and silent.
+
 ## v4.29.2 — a Cortex Stick sync no longer deletes what it could not read; Windows file-lock fixes; the transcript shipper skips bookkeeping-only changes (2026-12-10)
 
 This release tags the 8 entries in this section (1 Changed, 7 Fixed), all
