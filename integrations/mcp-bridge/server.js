@@ -5,7 +5,8 @@ import { z } from "zod";
 import { readFile, readdir, writeFile, stat } from "node:fs/promises";
 import { existsSync, readFileSync, appendFileSync, mkdirSync, unlinkSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { join, basename, delimiter } from "node:path";
+import { join, basename, delimiter, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { execSync, execFileSync } from "node:child_process";
 import { wikiGrepFiles, wikiGrepContext } from "./wiki-search.js";
 import { DumpWriter } from "./dump.js";
@@ -37,6 +38,7 @@ import { spoolFile, persistSpool, orphanSpools } from "./capture-spool.js";
 import { createCaptureBuffer } from "./capture-buffer.js";
 import { writebackVerdict, mnemoSaveLine, flushNotice, PAUSE_GATE_RULE } from "./writeback-render.js";
 import { bridgeSeat, labelled, flushBatch, spoolWriter, seamLine, seatScope, createNotices } from "./seat-clock.js";
+import { createDeployedHead, bootLines } from "./deployed-head.js";
 
 // ── Configuration ──────────────────────────────────────────────
 // MNEMO_URL: where your Mnemo Cortex API lives
@@ -722,6 +724,17 @@ const server = new McpServer({
   name: "mnemo-cortex",
   version: BRIDGE_VERSION,
 });
+
+// v2.44.0: is this checkout the deployed commit? Checked once, after the
+// client's initialize handshake; it never refuses or delays a tool call and
+// never writes to stdout. Off unless a record file exists (deployed-head.js).
+const deployedHead = createDeployedHead({
+  serverDir: dirname(fileURLToPath(import.meta.url)),
+  env: process.env,
+  home: homedir(),
+  stderr: process.stderr,
+});
+server.server.oninitialized = () => { deployedHead.start(); };
 
 // ── Developer Dump (v2.9.0, Mnemo v4 Phase 1) ──────────────────
 // Wraps every tool handler with JSONL capture when MNEMO_DUMP=on.
@@ -1479,6 +1492,8 @@ async function readBrainCapped(path, cap = STARTUP_FILE_CAP, label) {
 
 async function _runStartup({ effectiveAgentId, sessionPrefix, identityHeader, laneCandidates }) {
   beginBootAudit();
+  // Waits at most 3 s, counted from here, so it overlaps the brain pull.
+  const deployedHeadBoot = deployedHead.forBoot();
   sessionStartTime = new Date().toISOString();
   sessionId = `${sessionPrefix}-${localTimestamp()}`;
   toolCallCount = 0;
@@ -1720,7 +1735,8 @@ async function _runStartup({ effectiveAgentId, sessionPrefix, identityHeader, la
     }
 
     const hasClaudeMd = existsSync(join(BRAIN_DIR, "CLAUDE.md"));
-    const header = identityHeader({ pullStatus, laneLoaded, sessionId, hasClaudeMd });
+    const dh = bootLines(await deployedHeadBoot);
+    const header = dh.top + identityHeader({ pullStatus, laneLoaded, sessionId, hasClaudeMd, deployedHeadLine: dh.bullet });
 
     // Guy's rule (2026-07-30): nothing gets cut silently — he is notified
     // BEFORE any more is. The manifest leads the block so it cannot itself
@@ -1783,7 +1799,7 @@ server.registerTool(
     effectiveAgentId: AGENT_ID,
     sessionPrefix: SESSION_PREFIX,
     laneCandidates: LANE_CANDIDATES,
-    identityHeader: ({ pullStatus, laneLoaded, sessionId, hasClaudeMd }) =>
+    identityHeader: ({ pullStatus, laneLoaded, sessionId, hasClaudeMd, deployedHeadLine }) =>
       `# AGENT BOOT — ${AGENT_ID}
 
 This is your session boot from the Mnemo MCP bridge. Your **lane file** below is your continuity; your **system prompt** establishes who you are and how you work. ${hasClaudeMd ? "Lane Protocol applies if your brain follows it (read CLAUDE.md below for the six-step session ritual)." : "This brain has no CLAUDE.md, so there is no shared session ritual to read."}
@@ -1792,7 +1808,7 @@ This is your session boot from the Mnemo MCP bridge. Your **lane file** below is
 - **Lane file loaded:** ${laneLoaded || "(none — see warning below)"}
 - **Session ID:** ${sessionId}
 - **Auto-capture:** ACTIVE — every ${BUFFER_FLUSH_SIZE} tool calls or 2 min idle, summary flushes to Mnemo. Reminder after ${SAVE_REMINDER_THRESHOLD} calls without a manual save.
-${transcriptBootLine}- **Today:** ${new Date().toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" })}
+${transcriptBootLine}${deployedHeadLine}- **Today:** ${new Date().toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" })}
 
 **Save protocol:** call \`mnemo_save\` after major decisions, specs, or deliverables. Call \`session_end\` before wrapping up — it flushes auto-capture, saves a summary, and commits your brain lane. Auto-capture is the safety net; manual saves are the high-signal memory.
 
@@ -1817,7 +1833,7 @@ server.registerTool(
     effectiveAgentId: "opie",
     sessionPrefix: "opie",
     laneCandidates: ["opie.md"],
-    identityHeader: ({ pullStatus, laneLoaded, sessionId, hasClaudeMd }) =>
+    identityHeader: ({ pullStatus, laneLoaded, sessionId, hasClaudeMd, deployedHeadLine }) =>
       `# OPIE STARTUP (deprecated alias — call \`agent_startup\` instead going forward)
 
 This call loaded the **opie.md** lane and forced agent_id="opie" for back-compat.
@@ -1826,7 +1842,7 @@ not the bridge. If you don't have an opie.md, write one with \`write_brain_file\
 
 Brain pull: ${pullStatus}.
 Lane file: ${laneLoaded ? "loaded above" : "missing — create opie.md to define this agent's role"}.
-Today: ${new Date().toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" })}
+${deployedHeadLine}Today: ${new Date().toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" })}
 
 # SESSION MEMORY
 **Auto-capture is ACTIVE.** Every ${BUFFER_FLUSH_SIZE} tool calls (or after 2 minutes idle), a summary

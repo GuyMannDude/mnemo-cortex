@@ -12,6 +12,35 @@
 > through those releases. The full history is in the main repo
 > [CHANGELOG.md](../../CHANGELOG.md).
 
+## 2.44.0 — 2026-12-10 — the bridge says when it is not serving the deployed commit
+
+**Why.** Every seat starts `node <live checkout>/integrations/mcp-bridge/server.js`.
+A branch checked out in that checkout is served to every agent the next time
+a client starts the bridge, and nothing said so. The server, the stick watcher
+and the Dreamer already compare HEAD with a deployed-head record; the bridge
+did not.
+
+**What.** `deployed-head.js` compares the git HEAD of the checkout the bridge
+runs from with a record file, once per process, after the client's initialize
+handshake. Verdicts, first hit wins: GIT-FAILED, NO-RECORD, MISMATCH, DIRTY
+(tracked changes), MATCH.
+- Record: `MNEMO_DEPLOYED_HEAD_FILE`, else `~/.config/agentb-server/deployed-head`.
+  The first run of 40 hex digits; UTF-8 (BOM or not), UTF-16LE (FF FE) and CRLF are read.
+- Off unless a record exists: no env and no file at the default path = no git
+  call and no output. Env set and the file missing = NO-RECORD.
+- Never refuses: the bridge always starts and serves. Git runs async (10 s
+  timeout per call; `status` with `--no-optional-locks`, so the check never
+  takes the checkout's index lock); `agent_startup` waits at most 3 s.
+- Never stdout. Any verdict but MATCH writes one stderr line
+  (`DEPLOYED-HEAD <VERDICT> head=… record=… tracked_changes=… record_file=…`)
+  and leads the `agent_startup` / `opie_startup` boot with one loud line.
+  MATCH is one short header bullet (`- **Deployed head:** MATCH <sha7>`).
+
+**Not covered.** A checkout that moves after the check (it runs once per
+process); no bus letter (the host's own tick sends that). Claude Desktop
+bundle not rebuilt: it is not a git checkout, so it stays OFF unless a record
+exists, and then reads GIT-FAILED.
+
 ## 2.43.1 — 2026-12-04 — a slow write is stored once, not twice
 
 **Why.** The bridge gave every request 10 s, but the server waits up to
