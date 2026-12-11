@@ -441,7 +441,7 @@ test("server.js MATCH: one short bullet in the header, nothing on stderr", async
   assert.ok(!/DEPLOYED-HEAD/.test(s.stderr()));
 });
 
-test("server.js MATCH by presence: no env, Winston's default path under HOME", async (t) => {
+test("server.js MATCH by presence: no env, the default path under HOME", async (t) => {
   const { dir, head } = bridgeCopy(t, { git: true });
   const home = scratch(t);
   mkdirSync(join(home, ".config", "agentb-server"), { recursive: true });

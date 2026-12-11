@@ -34,7 +34,7 @@ function runGit(args, cwd) {
   });
 }
 
-// The record is written by PowerShell on IGOR-2, so its encoding is not
+// The record may be written by PowerShell on Windows, so its encoding is not
 // assumed: UTF-16LE with an FF FE mark, else UTF-8. The first run of exactly
 // 40 hex digits is the commit (a UTF-8 BOM, CRLF and spaces around it are
 // skipped by the search itself); null if there is none.
