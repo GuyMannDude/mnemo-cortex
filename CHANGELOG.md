@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## v4.29.2 — a Cortex Stick sync no longer deletes what it could not read; Windows file-lock fixes; the transcript shipper skips bookkeeping-only changes (2026-12-10)
+
+This release tags the 8 entries in this section (1 Changed, 7 Fixed), all
+merged to `master` after v4.29.1. The changes made for the release itself
+are the version numbers. The MCP bridge (2.43.1) and the Claude Desktop
+bundle are unchanged from v4.29.1: the bundle attached to this release is
+the same file.
+
+**Upgrading?** If you carry a Cortex Stick between hosts, update every
+host before the stick's next visit: the first Fixed entry stops a sync
+from deleting the other side's copies of files under a folder it could
+not list. On Windows, a file another program holds open no longer fails
+the server's capture checks, and its file writes are retried (the next
+two Fixed entries; the second lists what is not covered yet).
+
 ### Changed
 - **Packaging: the license is an SPDX expression (PEP 639).**
   `pyproject.toml` now says `license = "MIT"` with
@@ -13,6 +28,29 @@
   form. The built package's metadata carries `License-Expression: MIT`.
 
 ### Fixed
+- **Cortex Stick: a folder the sync cannot list is no longer read as
+  "everything in it was deleted".** The scan used `glob` and `rglob`,
+  which drop a folder they cannot list without raising an error. Every
+  file below it was then missing from the scan, and a missing file is
+  what a delete looks like, so the sync removed the other side's copies.
+  The scan now lists each folder itself and names any it cannot list;
+  `stick sync` and `stick repair` treat every path they know below such
+  a folder as unknown: skipped in this pass and carried forward
+  unchanged. A sharded folder on the stick that cannot be listed stops
+  the pass and names the folder (its records share no path prefix to
+  skip by). On POSIX an unlistable stick folder is refused at the opening
+  verify; on Windows, where such a folder still opens its files by name,
+  the scan does the protecting.
+- **Windows: a refused delete of the capture pause file no longer fails
+  requests or leaves capture paused.** When the last capture pause ends,
+  the gate deletes `capture-pause.json`. Windows refuses that delete
+  (WinError 32) while any reader holds the file, and the
+  `PermissionError` escaped: every gate check (ingest, writeback, chat
+  save, transcript upload, status) answered 500 until the file could be
+  deleted, and a refused delete at resume left the pause on. The gate now
+  remembers the text it meant to delete, reads exactly that text as "no
+  pauses", and tries the delete again on each later read. A new pause
+  writes different text and is read normally.
 - **Windows: an atomic file write no longer fails while a reader has the
   file open.** `atomic_write_text` / `atomic_write_bytes` (records, the
   capture pause file, transcript manifests, stick metadata and others)
@@ -38,8 +76,8 @@
   Not covered yet, each still replacing, renaming or deleting the file
   with no retry: the trajectory `recall_stats.json` (a failed write there
   is logged and the recall goes uncounted); Passport's YAML writes; the
-  capture gate's removal of an empty pause file; the stick's layout move
-  between folders on the stick itself; and files that only an outside
+  stick's layout move between folders on the stick itself; and files
+  that only an outside
   program (a virus scanner or a backup tool) would hold open, such as the
   stick-side delete of a record deleted on the host, the watcher's
   position file, the transcript shipper's state file and the vector
@@ -66,6 +104,18 @@
   told every user "Every exchange Rocky has is now auto-captured." It now
   prints the folder the watcher really reads, and the line says "New
   exchanges in those sessions are now auto-captured."
+- **Transcript shipper: a session file whose only change is appended
+  bookkeeping is no longer re-sent.** A Claude Desktop relaunch appends
+  one `cost-state` line (cost and duration totals, no turn) to every
+  session file it holds, and `tools/transcript-ship.py` re-sent each of
+  those files whole; on one host that was about 105 MB in a single run.
+  A file is now skipped (`SKIP-BOOKKEEPING`, counted as
+  `skipped_bookkeeping` in the summary line) when the bytes of its last
+  good ship are unchanged and everything after them is whole, parseable
+  lines of an allow-listed bookkeeping type (only `cost-state`). Its
+  state is not advanced, so the next real line ships the whole file.
+  Anything else (an unknown line type, a torn last line, a shrunk or
+  rewritten file, a conflict) is sent as before.
 
 ## v4.29.1 — the first release built for PyPI; a fresh install no longer answers 500; a slow write is stored once, not twice; fewer `/health` stalls (2026-12-04)
 
