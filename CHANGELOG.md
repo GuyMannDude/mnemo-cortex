@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Dependencies: `opentelemetry-api` now has a floor, `>=1.45.2,<1.46` (it was `<1.46`). 1.45.2 fixes CVE-2026-126360 (GHSA-mf5v-w3w3-f6cg), a denial of service through a slow-to-parse `traceparent` header. A stock install is not exposed: the header is only parsed when tracing is switched on with an OpenTelemetry SDK, which mnemo-cortex does not install. A new install already got 1.45.2 or later; the floor makes an upgrade replace an older copy that was already on the host. If your environment pins an older `opentelemetry-sdk`, upgrade it together with this.
 - MCP bridge 2.44.0: an optional deployed-head check. With a record of the deployed commit (`MNEMO_DEPLOYED_HEAD_FILE`, else `~/.config/agentb-server/deployed-head`), the bridge compares it with the checkout it runs from once per start and says so on stderr and at the top of `agent_startup` when they differ or the checkout has tracked changes. It never refuses to start; with no record it is off and silent.
 
 ## v4.29.2 — a Cortex Stick sync no longer deletes what it could not read; Windows file-lock fixes; the transcript shipper skips bookkeeping-only changes (2026-12-10)

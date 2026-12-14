@@ -36,7 +36,12 @@ dependencies = [
     # fastapi/telemetry/_asgi.py). fastapi pulls opentelemetry-api in by itself
     # with no upper bound, so the cap has to live here.
     # Drop the cap once a fastapi release works with opentelemetry-api 1.46.
-    "opentelemetry-api<1.46",
+    # The floor: 1.45.2 fixes CVE-2026-126360 (GHSA-mf5v-w3w3-f6cg), where a
+    # crafted traceparent header is slow to parse (denial of service). It is
+    # reachable only with tracing switched on through an OpenTelemetry SDK,
+    # which mnemo-cortex does not install; the floor makes an upgrade replace
+    # an older copy already on the host.
+    "opentelemetry-api>=1.45.2,<1.46",
     "starlette>=1.0.1",
     "uvicorn>=0.30",
     "pydantic>=2.8",
