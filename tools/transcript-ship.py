@@ -4,15 +4,20 @@ transcript-ship.py -- ship client session transcripts to the Mnemo Cortex
 archive tier (POST /transcripts, v4.25.0).
 
 Walks every *.jsonl under each --root (a Claude Code projects dir, a Cowork
-transcript import dir, a mirror of either), skips files unchanged since the
-last run, and POSTs new or grown ones gzip-compressed. The server does the
+transcript import dir, a Codex CLI sessions dir, a mirror of any of them),
+skips files unchanged since the last run, and POSTs new or grown ones
+gzip-compressed. The server does the
 parsing, redaction and indexing; it tolerates unknown line types and bad
 lines, so this script never reads the content.
 
-Session ids come from the file layout Claude Code writes:
+Session ids come from the file layout the client writes:
   <root>/**/<uuid>.jsonl                          -> <uuid>
   <root>/**/<uuid>/subagents/agent-<id>.jsonl     -> <uuid>_agent-<id>
+  <root>/**/rollout-<date>T<time>-<uuid>.jsonl    -> <uuid>   (Codex CLI rollout files)
 Any other *.jsonl is skipped and counted (it is not a session transcript).
+Compressed files (*.jsonl.zst under a root, e.g. older Codex CLI rollouts)
+are not shipped; the summary line counts every one of them
+(compressed_not_shipped) so they never vanish silently.
 
 State (--state, JSON): per file path, the mtime, size and sha256 last
 shipped. A file whose mtime and size match is skipped without reading; one
@@ -70,6 +75,9 @@ import httpx
 UUID_RE = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 AGENT_STEM_RE = re.compile(r"agent-([A-Za-z0-9]{1,64})")
+# Codex CLI: rollout-YYYY-MM-DDTHH-MM-SS-<uuid>; the uuid is the session id.
+ROLLOUT_STEM_RE = re.compile(
+    r"rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(" + UUID_RE.pattern + r")")
 
 EXIT_CLEAN, EXIT_PARTIAL, EXIT_DOWN = 0, 1, 2
 
@@ -79,6 +87,9 @@ def session_key(path: Path) -> str | None:
     stem = path.stem
     if UUID_RE.fullmatch(stem):
         return stem
+    m = ROLLOUT_STEM_RE.fullmatch(stem)
+    if m:
+        return m.group(1)
     m = AGENT_STEM_RE.fullmatch(stem)
     if m and path.parent.name == "subagents" and UUID_RE.fullmatch(path.parent.parent.name):
         return f"{path.parent.parent.name}_agent-{m.group(1)}"
@@ -157,7 +168,7 @@ def _count_unchanged(prev: dict, key: str, counts: dict) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
-        description="Ship Claude Code / Cowork session transcripts to Mnemo's archive tier.")
+        description="Ship Claude Code / Cowork / Codex CLI session transcripts to Mnemo's archive tier.")
     ap.add_argument("--root", action="append", required=True,
                     help="directory to walk for *.jsonl (repeatable)")
     ap.add_argument("--agent", required=True, help="tenant (agent_id), e.g. cc, opie")
@@ -183,6 +194,7 @@ def main(argv: list[str] | None = None) -> int:
 
     candidates: list[tuple[Path, str]] = []
     skipped_unrecognized = 0
+    compressed = 0
     for root in args.root:
         r = Path(root).expanduser()
         if not r.is_dir():
@@ -196,6 +208,7 @@ def main(argv: list[str] | None = None) -> int:
                 skipped_unrecognized += 1
                 continue
             candidates.append((p, key))
+        compressed += sum(1 for p in r.rglob("*.jsonl.zst") if p.is_file())
 
     counts = {"archived": 0, "replaced": 0, "unchanged": 0, "skipped_same": 0,
               "conflict": 0, "paused": 0, "held_clock": 0, "failed": 0, "would_ship": 0,
@@ -348,7 +361,8 @@ def main(argv: list[str] | None = None) -> int:
               f"60 s from the server's); fix the clock, they ship on the next run",
               file=sys.stderr)
     print("summary: " + " ".join(f"{k}={v}" for k, v in counts.items())
-          + f" not_a_session={skipped_unrecognized} redactions={redactions}"
+          + f" not_a_session={skipped_unrecognized} compressed_not_shipped={compressed}"
+          + f" redactions={redactions}"
           + f" bad_lines={bad_lines} candidates={len(candidates)}")
     if down and shipped == 0:
         return EXIT_DOWN

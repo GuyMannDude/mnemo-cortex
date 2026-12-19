@@ -44,6 +44,82 @@ def test_session_key_layouts(tmp_path):
     assert ship.session_key(tmp_path / "history.jsonl") is None
 
 
+# Codex CLI rollout files (synthetic lines in the documented shape: top-level
+# timestamp, ordinal, type, payload; line 1 is session_meta carrying the id).
+CODEX_ID = "019fc728-4f23-7f11-8bae-000000000001"
+CODEX_NAME = f"rollout-2026-01-02T03-04-05-{CODEX_ID}.jsonl"
+
+
+def _codex_lines(sid: str, n: int = 3, start: int = 0) -> bytes:
+    rows = [{"timestamp": "2026-01-02T03:04:05.000Z", "ordinal": 0, "type": "session_meta",
+             "payload": {"id": sid, "session_id": sid, "cwd": "/work", "cli_version": "0.0.0"}}]
+    for i in range(start + 1, start + n):
+        rows.append({"timestamp": f"2026-01-02T03:04:{5 + i:02d}.000Z", "ordinal": i,
+                     "type": "event_msg" if i % 2 else "response_item",
+                     "payload": {"text": f"synthetic line {i}"}})
+    if start:
+        rows = rows[1:]
+    return b"".join(json.dumps(r).encode() + b"\n" for r in rows)
+
+
+def test_session_key_codex_rollout_names(tmp_path):
+    day = tmp_path / "sessions" / "2026" / "01" / "02"
+    assert ship.session_key(day / CODEX_NAME) == CODEX_ID
+    # the existing layouts are untouched
+    assert ship.session_key(day / f"{SID}.jsonl") == SID
+    sub = tmp_path / "proj" / SID / "subagents" / "agent-a5053797b5eff1463.jsonl"
+    assert ship.session_key(sub) == f"{SID}_agent-a5053797b5eff1463"
+    # near misses are not sessions
+    for name in ("rollout-2026-01-02T03-04-05.jsonl",              # no uuid
+                 f"rollout-{CODEX_ID}.jsonl",                       # no date
+                 f"rollout-2026-01-02T03-04-05-{CODEX_ID}-x.jsonl", # trailing text
+                 f"rollout-2026-01-02-{CODEX_ID}.jsonl",            # no time
+                 f"rollout-2026-01-02T03-04-05-{CODEX_ID[:-1]}.jsonl"):  # short uuid
+        assert ship.session_key(day / name) is None, name
+
+
+def _codex_tree(tmp_path) -> Path:
+    root = tmp_path / "sessions"
+    day = root / "2026" / "01" / "02"
+    day.mkdir(parents=True)
+    (day / CODEX_NAME).write_bytes(_codex_lines(CODEX_ID))
+    (day / "rollout-2026-01-02T03-04-05.jsonl").write_bytes(_codex_lines(CODEX_ID))
+    (day / f"rollout-2026-01-01T00-00-00-{OTHER_SID}.jsonl.zst").write_bytes(b"\x28\xb5\x2f\xfd")
+    return root
+
+
+def test_ship_codex_rollout_tree_then_grow(app_client, tmp_path, capsys):
+    root = _codex_tree(tmp_path)
+    state = tmp_path / "state.json"
+    client = app_client[0]
+
+    assert _run(app_client, root, state) == ship.EXIT_CLEAN
+    out = capsys.readouterr().out
+    assert "archived=1" in out and "candidates=1" in out
+    assert "not_a_session=1" in out and "compressed_not_shipped=1" in out
+    listing = client.get("/transcripts", params={"agent_id": "cc"}).json()["sessions"]
+    assert [s["session_id"] for s in listing] == [CODEX_ID]   # the .zst was not sent
+    assert listing[0]["last_ts"] == "2026-01-02T03:04:07.000Z"
+
+    # a resumed session keeps appending: the existing growth rule re-ships it
+    f = root / "2026" / "01" / "02" / CODEX_NAME
+    f.write_bytes(f.read_bytes() + _codex_lines(CODEX_ID, n=2, start=5))
+    assert _run(app_client, root, state) == ship.EXIT_CLEAN
+    out = capsys.readouterr().out
+    assert "replaced=1" in out and "compressed_not_shipped=1" in out
+    listing = client.get("/transcripts", params={"agent_id": "cc"}).json()["sessions"]
+    assert listing[0]["last_ts"] == "2026-01-02T03:04:11.000Z"
+
+
+def test_ship_dry_run_counts_compressed(app_client, tmp_path, capsys):
+    root = _codex_tree(tmp_path)
+    state = tmp_path / "state.json"
+    assert _run(app_client, root, state, "--dry-run") == ship.EXIT_CLEAN
+    out = capsys.readouterr().out
+    assert f"WOULD SHIP {CODEX_ID}" in out and "compressed_not_shipped=1" in out
+    assert not state.exists()
+
+
 @pytest.fixture
 def app_client(tmp_path):
     data = tmp_path / "server"
