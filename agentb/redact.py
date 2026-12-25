@@ -291,18 +291,20 @@ _GENERIC_VALUE_ALLOWLIST = re.compile(
     )$""")
 
 
-def redact_text(text: str) -> tuple[str, dict[str, int]]:
-    """Redact secrets in `text`. Returns (clean_text, {kind: count}).
+# A value left with no name: a step above can take the NAME of the next
+# NAME=value for a key fragment or a password, and the value is then left
+# behind, right after the marker and its sign. NOT in SECRET_PATTERNS: it may
+# only run on text those patterns have finished with (see redact_text). Its
+# own marker does not trigger it.
+_ORPHAN_PATTERNS = [("orphan-value", re.compile(
+    r"\[REDACTED:(?!orphan-value\])[\w-]{1,40}\][ \t]*[=:][ \t]*"
+    r"(?:\\?(?P<q>[\"']))?(?!\[REDACTED:)"
+    r"(?P<val>(?(q)(?:(?!(?P=q))[^\r\n\\])+|[^\s\"'\\]+))"))]
+_MAX_RUNS = 8
 
-    Idempotent: running it over already-redacted text finds nothing new.
-    """
-    if not text:
-        return text, {}
-    found: dict[str, int] = {}
-    _maybe_yield()
-    if _SPLIT_KEY_RE.search(text):
-        text = _redact_split_keys(text, found)
-    for kind, pattern in SECRET_PATTERNS:
+
+def _apply_patterns(text: str, found: dict[str, int], patterns) -> str:
+    for kind, pattern in patterns:
         if "val" in pattern.groupindex:
             # Value-capturing patterns: redact only the value, and skip values
             # that are clearly placeholders/paths (see allowlist).
@@ -320,7 +322,59 @@ def redact_text(text: str) -> tuple[str, dict[str, int]]:
             text, n = pattern.subn(REPLACEMENT_FMT.format(kind=kind), text)
             if n:
                 found[kind] = found.get(kind, 0) + n
-    return text, found
+    return text
+
+
+def redact_text(text: str) -> tuple[str, dict[str, int]]:
+    """Redact secrets in `text`. Returns (clean_text, {kind: count}).
+
+    Order: one replacement can open the way for another, so SECRET_PATTERNS
+    (with the split-key step before them) run until a pass changes nothing.
+    THEN the orphan-value pattern runs once; if it changed something, both
+    again.
+
+    Budget: each of the two loops may make _MAX_RUNS (8) changing passes and
+    then needs one that changes nothing. The first loop's budget starts again
+    after each orphan-value pass that changed something. Plain nested URLs
+    settle at once. The nest that costs a pass per level is a URL password
+    that is a backslash and then PASSWORD="...", with the next such URL inside
+    the quotes: n levels need n + 1 changing passes, so 7 levels settle and 8
+    are capped.
+
+    At the cap it fails closed: the WHOLE text becomes [REDACTED:unsettled]
+    and nothing of the input is returned, so nothing in it can show.
+    "unsettled" is counted 1 and the counts collected so far stay in the dict
+    (that nest, 8 levels: url-credential 9, credential-assignment 8,
+    unsettled 1). A caller that passes many lines gets that ONE marker for all
+    of them.
+
+    The counts are replacements made over all passes, not secrets found: one
+    secret can count more than once (that nest with one level holds one
+    password and counts url-credential 2, credential-assignment 1).
+
+    A second call on a result returns that result and an empty dict. So does
+    the cap marker alone as input.
+    """
+    if not text:
+        return text, {}
+    found: dict[str, int] = {}
+    _maybe_yield()
+    for _ in range(_MAX_RUNS + 1):
+        for _ in range(_MAX_RUNS + 1):   # both loops: _MAX_RUNS changing passes, then one that must change nothing
+            run_start = text
+            if _SPLIT_KEY_RE.search(text):
+                text = _redact_split_keys(text, found)
+            text = _apply_patterns(text, found, SECRET_PATTERNS)
+            if text == run_start:
+                break
+        else:
+            break
+        settled = text
+        text = _apply_patterns(text, found, _ORPHAN_PATTERNS)
+        if text == settled:
+            return text, found
+    found["unsettled"] = 1
+    return REPLACEMENT_FMT.format(kind="unsettled"), found
 
 
 def _is_credential_value(value) -> bool:

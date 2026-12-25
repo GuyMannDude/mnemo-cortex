@@ -491,3 +491,440 @@ def test_hostile_prefix_run_stays_linear():
     clean, counts = redact_text(text)
     assert time.monotonic() - t0 < 5.0   # fixed code ~0.4 s; the bug took ~93 s
     assert clean == text and counts == {}
+
+
+# A value left behind right after a redaction marker and a sign: a pattern can
+# take the NAME of a NAME=value line for part of a key, or for a password. The
+# name goes into the marker and "=value" stays, shown. The value must go too.
+# ── Orphan values: marker, then = or :, then a value ──
+
+def _OV_marker(kind):
+    return "[REDACTED:" + kind + "]"
+
+
+def _OV_build_rows():
+    """The rows: (label, text, clean text, counts, limit)."""
+    nl = "\n"
+    val = "Zq9" * 10                          # 30 characters, the planted value
+    val2 = "hunter2" * 3                      # 21 characters, a second one
+    long_name = "SHOPIFY_ADMIN_" + "API_KEY"  # 21 characters, a credential NAME
+    m = _OV_marker
+    ga, ec, ov = m("generic-assignment"), m("env-credential"), m("orphan-value")
+    vendor = [(k, s) for k, s in SECRET_SAMPLES if k != "jwt"]
+    ant, ma = dict(vendor)["anthropic"], m("anthropic")
+    ghp = [s for _, s in vendor if s.startswith("ghp_")][0]
+    rows = []
+
+    # limit=True: a planted piece is STILL VISIBLE in the clean text, a known limit pinned on purpose.
+    def same(label, text, out, counts, limit=False):
+        """The orphan-value rule has nothing to do here."""
+        rows.append((label, text, out, counts, limit))
+
+    def chg(label, text, out, counts, limit=False, n=1):
+        """The orphan-value rule fires n times, on top of the other counts."""
+        rows.append((label, text, out, {**counts, "orphan-value": n}, limit))
+
+    # a: vendor key, newline, NAME=value (15 samples x 5 names). eaten: the
+    # names the split-key scan takes into the key, per sample.
+    names = [("DB_PASSWORD", ga), ("PASSWORD", ga), ("DB-PASSWORD", ga), ("TOKEN", ec), ("API_KEY", ga)]
+    all5 = "DB_PASSWORD PASSWORD DB-PASSWORD TOKEN API_KEY"
+    p3, p2 = "PASSWORD DB-PASSWORD TOKEN", "PASSWORD TOKEN"
+    eaten = {0: p3, 1: p3, 2: all5, 3: all5, 5: p2, 6: "DB_PASSWORD PASSWORD TOKEN API_KEY",
+             8: all5, 9: p3, 10: p2, 11: p3, 12: p2, 13: p2}
+    for i, (kind, key) in enumerate(vendor):
+        for name, mk in names:
+            label, text = "a-%02d-%s-%s" % (i, kind, name), key + nl + name + "=" + val
+            if name in eaten.get(i, "").split():
+                chg(label, text, m(kind) + "=" + ov, {kind: 1})
+            else:
+                same(label, text, m(kind) + nl + name + "=" + mk, {kind: 1, mk[10:-1]: 1})
+
+    # b: what sits between the key and the name
+    a1 = {"anthropic": 1}
+    for label, sep in [("lf", nl), ("crlf", "\r\n"), ("lf-2sp", nl + "  "), ("lf-tab", nl + "\t"),
+                       ("blank", nl + nl), ("esc-n", "\\n"), ("space", " ")]:
+        chg("b-" + label, ant + sep + "DB_PASSWORD=" + val, ma + "=" + ov, a1)
+    chg("b-colon", ant + nl + "DB_PASSWORD: " + val, ma + ": " + ov, a1)
+    chg("b-two-names", ant + nl + "DB_PASSWORD=" + val + nl + "API_TOKEN=" + val2,
+        ma + "=" + ov + nl + "API_TOKEN=" + ec, {"anthropic": 1, "env-credential": 1})
+
+    # c: guards on the split-key scan
+    gh, gh1 = m("github"), {"github": 1}
+    same("c-wrap-tail-eq", ghp[:20] + nl + ghp[20:] + "=", gh + "=", gh1)
+    chg("c-wrap-tail-colon", ghp[:20] + nl + ghp[20:] + ": x", gh + ": " + ov, gh1)
+    chg("c-wrap-namelike-tail", ghp[:20] + nl + ghp[20:28] + "KEY" + ghp[31:] + "x9KEY" + "=1", gh + "=" + ov, gh1)
+    same("c-full-then-tail-eq", ant + nl + "Qq7Ww8Ee9Rr0=", ma + "=", a1)
+    same("c-export", ant + nl + "export DB_PASSWORD=" + val, ma + nl + "export DB_PASSWORD=" + ga,
+         {"anthropic": 1, "generic-assignment": 1})
+    same("c-prose", ant + " keys are rotated", ma + " keys are rotated", a1)
+    same("c-wrapped", ant[:40] + nl + ant[40:], ma, a1)
+
+    # d: a credential name with nothing after it, then NAME=value: the NAME is
+    # taken for the password. A name under 16 characters is not.
+    g1 = {"generic-assignment": 1}
+    for label, head in [("prompt-lf", "Enter password:" + nl), ("prompt-crlf", "password:\r\n"),
+                        ("prompt-blank", "Enter password:" + nl + nl), ("empty-env", "PASSWORD=" + nl)]:
+        chg("d-" + label, head + long_name + "=" + val, head + ga + "=" + ov, g1)
+    same("d-empty-env-token", "API_TOKEN=" + nl + long_name + "=" + val, "API_TOKEN=" + nl + ec + "=" + ga,
+         {"generic-assignment": 1, "env-credential": 1})
+    chg("d-same-line", "PASSWORD= my_service_client_secret=" + val, "PASSWORD= " + ga + "=" + ov, g1)
+    chg("d-name-colon", "password:" + nl + "my_long_service_api_secret: " + val, "password:" + nl + ga + ": " + ov, g1)
+    chg("d-floor-16", "password:" + nl + "ABCDEFGHIJKL_KEY" + "=" + val, "password:" + nl + ga + "=" + ov, g1)
+    same("d-floor-15", "password:" + nl + "ABCDEFGHIJK_KEY" + "=" + val,
+         "password:" + nl + "ABCDEFGHIJK_KEY" + "=" + ec, {"env-credential": 1})
+    for word in ["password", "passwd", "passphrase", "secret", "token", "credential", "credentials",
+                 "authorization", "cookie", "key"]:
+        chg("d-word-" + word, "password:" + nl + "my_long_service_" + word + "=" + val,
+            "password:" + nl + ga + "=" + ov, g1)
+
+    # e: guards on the assignment patterns
+    same("e-next-line-value", "password:" + nl + val2, "password:" + nl + ga, g1)
+    chg("e-value-then-colon", "password:" + nl + val2 + ": next", "password:" + nl + ga + ": " + ov, g1)
+    same("e-value-then-line", "password:" + nl + val2 + nl + "PORT=8080", "password:" + nl + ga + nl + "PORT=8080", g1)
+    same("e-name-as-value", "password: " + long_name, "password: " + ga, g1)
+    same("e-empty-then-plain", "PASSWORD=" + nl + "PORT=8080", "PASSWORD=" + nl + "PORT=8080", {})
+    same("e-api-key-next-line", "api_key:" + nl + val, "api_key:" + nl + ga, g1)
+
+    # The groups below mostly go through k(): an anthropic key, a newline,
+    # DB_PASSWORD, then rest. The marker takes the name; newrest is what must
+    # follow it (left out: rest stays as it is).
+    def k(label, rest, newrest=None, limit=False):
+        text = ant + nl + "DB_PASSWORD" + rest
+        if newrest is None:
+            same(label, text, ma + rest, a1, limit)
+        else:
+            chg(label, text, ma + newrest, a1, limit)
+
+    # q: quoted values run to the SAME quote, a backslash or the line end
+    k("q-double", '="' + val + '"', '="' + ov + '"')
+    k("q-single", "='" + val + "'", "='" + ov + "'")
+    k("q-words", '="correct horse battery"', '="' + ov + '"')
+    k("q-escaped-quotes", '=\\"' + val + '\\"', '=\\"' + ov + '\\"')
+    k("q-unclosed", '="' + val + nl + "PORT=8080", '="' + ov + nl + "PORT=8080")
+    k("q-unclosed-crlf", '="' + val + "\r\n" + "PORT=8080", '="' + ov + "\r\n" + "PORT=8080")
+    k("q-apostrophe-inside", '="it\'s ' + val + '"', '="' + ov + '"')
+    k("q-double-inside-single", "='say \"" + val + "\" now'", "='" + ov + "'")
+    k("q-backslash-inside", '="Zq9Zq9\\Zq9Zq9Zq9"', '="' + ov + '\\Zq9Zq9Zq9"', limit=True)
+    k("q-placeholder", '="${DB_PASS}"')
+    k("q-empty", '=""')
+    k("q-colon-single", ": '" + val + "'", ": '" + ov + "'")
+
+    # w: the allowlist (placeholders and paths pass; a near miss does not)
+    for label, value in [("env-braces", "${DB_PASS}"), ("env-plain", "$DB_PASS"),
+                         ("placeholder", "<your-password-here>"), ("x8", "xxxxxxxx"), ("star4", "****"),
+                         ("path2", "/run/secrets")]:
+        k("w-" + label, "=" + value)
+    for label, value in [("x7", "xxxxxxx"), ("star3", "***"), ("path1", "/secrets")]:
+        k("w-" + label, "=" + value, "=" + ov)
+
+    # j: a marker that is a JSON KEY is not a name: a quote sits before the sign
+    same("j-marker-is-key", '{"' + ant + '": "' + val + '"}', '{"' + ma + '": "' + val + '"}', a1, limit=True)
+    same("j-pair", '{"k": "' + ant + '", "DB_PASSWORD": "' + val + '"}',
+         '{"k": "' + ma + '", "DB_PASSWORD": "' + m("credential-field") + '"}', {"anthropic": 1, "credential-field": 1})
+
+    # p: the price. Text right after a marker and a sign goes even when it is
+    # no secret. bearer-token must still see its own "Bearer" first.
+    chg("p-port", ant + nl + "PORT=8080", ma + "=" + ov, a1)
+    chg("p-prose-colon", ant + ": see below", ma + ": " + ov + " below", a1)
+    chg("p-prose-eq", "the key " + ant + " = revoked today", "the key " + ma + " = " + ov + " today", a1)
+    chg("p-bearer-after-sign", ant + ": Bearer " + "Qw8" * 10, ma + ": " + ov + " " + m("bearer-token"),
+        {"anthropic": 1, "bearer-token": 1})
+
+    # n: the edges of the rule
+    k("n-space-eq-space", " = " + val, " = " + ov)
+    k("n-tabs", "\t=\t" + val, "\t=\t" + ov)
+    k("n-eq-eq", "==" + val, "=" + ov)
+    k("n-value-holds-eq", "=" + val + "=" + val2, "=" + ov)
+    k("n-value-holds-colon", "=" + val + ":" + val2, "=" + ov)
+    same("n-underline-next-line", ant + nl + "=======" + nl + "notes", ma + nl + "=======" + nl + "notes", a1)
+    same("n-sign-then-line-end", ghp[:20] + nl + ghp[20:] + "=" + nl + "PORT=8080", gh + "=" + nl + "PORT=8080", gh1)
+    k("n-semicolon", ";" + val, limit=True)
+    k("n-backslash", "=Zq9Zq9\\Zq9Zq9Zq9", "=" + ov + "\\Zq9Zq9Zq9", limit=True)
+    k("n-quote-mid", '=Zq9Zq9"Zq9Zq9Zq9', "=" + ov + '"Zq9Zq9Zq9', limit=True)
+    chg("n-second-value", ant + nl + "PASSWORD: " + val + ": " + val2, ma + ": " + ov + " " + val2, a1, limit=True)
+
+    # s: markers already in the text (a second scrub of stored text), and the
+    # rule's own marker, which does not set it off
+    st = m("stripe")
+    same("s-own-marker", ov + "=" + val, ov + "=" + val, {}, limit=True)
+    same("s-own-marker-colon", ov + ": " + val, ov + ": " + val, {}, limit=True)
+    chg("s-stored-marker", gh + "=" + val, gh + "=" + ov, {})
+    chg("s-stored-marker-two", gh + "=" + val + nl + st + ": " + val2, gh + "=" + ov + nl + st + ": " + ov, {}, n=2)
+    same("s-marker-then-marker", gh + "=" + st, gh + "=" + st, {})
+    same("s-marker-then-own", gh + " = " + ov, gh + " = " + ov, {})
+    same("s-marker-marker-tail", gh + "=" + st + val, gh + "=" + st + val, {}, limit=True)
+    same("s-marker-quoted-marker", gh + '="' + st + " " + val + '"', gh + '="' + st + " " + val + '"', {}, limit=True)
+    chg("s-kind-40", m("k" * 40) + "=" + val, m("k" * 40) + "=" + ov, {})
+    same("s-kind-41", m("k" * 41) + "=" + val, m("k" * 41) + "=" + val, {}, limit=True)
+    for label, text in [("no-kind", "[REDACTED]=" + val), ("space-in-kind", "[REDACTED: github]=" + val),
+                        ("no-bracket", "REDACTED:github]=" + val), ("line-before-sign", gh + nl + "=" + val),
+                        ("line-after-sign", gh + "=" + nl + val), ("crlf-after-sign", gh + "=\r\n" + val)]:
+        same("s-" + label, text, text, {}, limit=True)
+    return rows
+
+
+_OV_ROWS = _OV_build_rows()
+
+
+@pytest.mark.parametrize("text,out,counts", [
+    pytest.param(text, out, counts, id=label) for label, text, out, counts, _limit in _OV_ROWS])
+def test_orphan_value_row(text, out, counts):
+    assert redact_text(text) == (out, counts)
+
+
+@pytest.mark.parametrize("text", [
+    pytest.param(text, id=label) for label, text, _out, _counts, _limit in _OV_ROWS])
+def test_orphan_value_second_pass(text):
+    out = redact_text(text)[0]
+    assert redact_text(out) == (out, {})
+
+
+# The whole rule: SECRET_PATTERNS run until they change nothing, THEN the
+# orphan-value pattern, and both again. 8 changing passes of either are
+# allowed; text still changing after them fails CLOSED: one marker replaces
+# ALL of it. Most rows here are nests of connection URLs (each pass frees the
+# next level), URLs with a key inside, and wrapped keys.
+# ── Orphan values, part two: the cap, nests, URLs, wrapped keys ──
+
+_OV2_CAP = _OV_marker("unsettled")
+
+
+def _OV2_nest(n, core="s3cretpw", name="PASSWORD", q='"'):
+    """n levels around one URL password; the patterns free one level per pass."""
+    t = "db://u:\\" + core + "@"
+    for _ in range(n):
+        t = "db://u:\\" + name + "=" + q + t + " /h" + q + "@"
+    return t
+
+
+def _OV2_urls(q, j, key, mk, cred, v):
+    """URLs that hold a key or a password: (name, text, clean, hidden, shown).
+    q = the quote, j = what joins two values, mk = the marker of key, v = five
+    planted values. Several names use neither q nor j: the same text under
+    each label, kept so the grid is whole."""
+    sch, at, path, end = "postgres://", "@dbhost", "/app", "@dbhost/app"
+    u, ca, ov = _OV_marker("url-credential"), _OV_marker("credential-assignment"), _OV_marker("orphan-value")
+    cut = "[REDACTED:" + u       # the URL pattern cut the key's marker in half: see test_ov2_broken_markers
+    rows = [
+        ("u1", sch + "user:" + v[0] + at + "/path", sch + "user:" + u + at + "/path", v[:1], []),
+        ("u2", sch + key + "=" + q + v[0] + j + v[1] + q + end, sch + cut + end, v[:2], []),
+    ]
+    # u3: a value that ends at a stray quote or backslash. With a space in it
+    # the second word stays: LIMIT, settled master shows both words.
+    for name, stop in [("u3-quote", '"'), ("u3-bs", "\\")]:
+        text = sch + key + "=" + v[0] + j + v[1] + stop + end
+        if j == " ":
+            rows.append((name, text, sch + mk + "=" + ov + " " + v[1] + stop + end, v[:1], v[1:2]))
+        else:
+            rows.append((name, text, sch + cut + end, v[:2], []))
+    # LIMITS, settled master shows the same pieces: u7 "sig" is no credential
+    # name; u8A and u8C the text after the closing quote; u8J what follows the
+    # first @, where the URL's password ends.
+    return rows + [
+        ("u4", sch + "user:" + key + "=" + q + v[0] + j + v[1] + q + end, sch + "user:" + u + end, v[:2], []),
+        ("u5", sch + key + "=" + v[0] + end, sch + cut + end, v[:1], []),
+        ("u5-user", sch + "user:" + key + "=" + v[0] + end, sch + "user:" + u + end, v[:1], []),
+        ("u6", cred + "=" + q + sch + "user:" + v[0] + end + q, cred + "=" + q + ca + q, v[:1], []),
+        ("u7", sch + "dbhost/path?token=" + v[0] + "&sig=" + v[1],
+         sch + "dbhost/path?token=" + ca + "&sig=" + v[1], v[:1], v[1:2]),
+        ("u8A", cred + '="id ' + v[0] + " " + sch + "user:" + v[1] + "\\" + v[2] + at + " " + key + "='" + v[3]
+         + '"' + v[4] + "'", cred + '="' + ca + '"' + v[4] + "'", v[:4], v[4:]),
+        ("u8B", key + "=" + cred + '="id ' + v[0] + " " + sch + "user:" + v[1] + "\\" + v[2] + at + '"',
+         mk + "=" + ov + '"' + ca + '"', v[:3], []),
+        ("u8C-nourl", cred + "='id " + v[0] + ' {"token": "' + v[1] + "\\" + v[2] + '"} ' + key + '="' + v[3]
+         + "'" + v[4] + '"', cred + "='" + ca + "'" + v[4] + '"', v[:4], v[4:]),
+        ("u8D", sch + key + ":" + q + v[0] + j + v[1] + q + end, sch + cut + end, v[:2], []),
+        ("u8E", sch + "user-" + key + "=" + q + v[0] + j + v[1] + q + end, sch + "user-" + cut + end, v[:2], []),
+        ("u8F", sch + cred + "=" + v[0] + "=" + q + v[1] + j + v[2] + q + end,
+         sch + cred + "=" + cut + end, v[:3], []),
+        ("u8G", sch + key + "=" + q + v[0] + j + v[1] + q + "," + v[2] + end, sch + cut + end, v[:3], []),
+        ("u8H", key + "\n" + "S3X://user:" + v[0] + end, mk + ":" + ov, v[:1], []),
+        ("u8J", sch + key + "=" + q + v[0] + "@" + v[1] + "/" + v[2] + q + end,
+         sch + cut + "@" + v[1] + "/" + v[2] + q + end, v[:1], v[1:3]),
+    ]
+
+
+def _OV2_build_rows():
+    """The rows: (label, text, clean text, capped, hidden pieces, shown pieces)."""
+    nl, m, nest = "\n", _OV_marker, _OV2_nest
+    body = "aB3x" * 12
+    key, ghp = "sk-" + "proj-" + body, "ghp_" + body[:36]
+    ant = "sk-ant-" + "api03-" + ("Ab1_Cd2-" * 20)[:93] + "AA"
+    pw = "s3cretpw"                           # the password in the middle of a nest
+    vals = ["Zq9" * 10, "Kp7Lm2" * 4, "hunter2" * 3, "Mn2Bv3" * 4, "Tr5Yu6" * 4]   # none is a part of another
+    p1, p3 = vals[0], vals[1]
+    gh, st, sl = m("github"), m("stripe"), m("slack")
+    ca, ov = m("credential-assignment"), m("orphan-value")
+    settled = "db://u:" + m("url-credential") + "@"
+    rows = []
+
+    def row(label, text, clean, hidden=(), shown=()):
+        rows.append((label, text, clean, False, list(hidden), list(shown)))
+
+    def cap(label, text, hidden=()):
+        rows.append((label, text, _OV2_CAP, True, list(hidden), []))
+
+    # N, NO, PN: the nest alone, inside a quoted password with a second secret
+    # behind it, and inside a quoted password. Master settles N-07, NO-06 and
+    # PN-06 in exactly 8 passes: the deepest that are not capped.
+    # NO shows its last value, after the closing quote: LIMIT, settled master too.
+    for n in [*range(4, 12), 20, 70]:
+        no_text = 'PASSWORD="id ' + p1 + " " + nest(n) + " " + key + "='x\"" + p3 + "'"
+        pn_text = 'PASSWORD="id ' + p1 + " " + nest(n) + '"'
+        if n <= 7:
+            row("N-%02d" % n, nest(n), settled, [pw])
+        else:
+            cap("N-%02d" % n, nest(n), [pw])
+        if n <= 6:
+            row("NO-%02d" % n, no_text, 'PASSWORD="' + ca + '"' + p3 + "'", [p1, pw], [p3])
+            row("PN-%02d" % n, pn_text, 'PASSWORD="' + ca + '"', [p1, pw])
+        else:
+            cap("NO-%02d" % n, no_text, [p1, pw, p3])
+            cap("PN-%02d" % n, pn_text, [p1, pw])
+
+    # chain: n orphans, each found only after the one before it is gone, so
+    # one orphan step per link. 8 links are the most that are not capped.
+    def chain(n):
+        return ghp + ("=hf_x ab1 cd2 ef3 " + ghp[:20] + " " + ghp[20:]) * (n - 1) + "=" + p1
+
+    for n in (1, 2, 6, 7, 8):
+        row("chain-%02d" % n, chain(n), " ab1 cd2 ef3 ".join([gh + "=" + ov] * n), [p1])
+    for n in (9, 10):
+        cap("chain-%02d" % n, chain(n), [p1])
+
+    # rounds: a nest with a key for a name. NOT capped at any depth: a quoted
+    # value ends at a backslash, so the orphan step takes all levels at once.
+    for n in (1, 3, 7, 8, 9, 12):
+        row("rounds-%02d" % n, nest(n, name=ghp), settled + ' /h"@' * (n - 1), [pw])
+
+    # cap: the marker that replaced a whole text. Alone it comes back as it is;
+    # before a sign it is a marker like any other. One capped nest takes the
+    # plain lines around it too.
+    brief = "all fine today\n" * 20
+    row("cap-lone", _OV2_CAP, _OV2_CAP)
+    row("cap-eq-value", _OV2_CAP + "=" + p1, _OV2_CAP + "=" + ov, [p1])
+    row("cap-colon-value", _OV2_CAP + ": " + p1, _OV2_CAP + ": " + ov, [p1])
+    cap("cap-word-planted", nest(9, "unsettled"))
+    cap("cap-in-brief", brief + nest(9), [pw])
+    row("edge-in-brief", brief + nest(7), brief + settled, [pw])
+
+    # url: three quotes x two joins, then once with another key and name
+    for qn, q in [("dq", '"'), ("sq", "'"), ("eq", '\\"')]:
+        for jn, j in [("slash", "/"), ("space", " ")]:
+            for name, *rest in _OV2_urls(q, j, ghp, gh, "DB_PASSWORD", vals):
+                row("url-%s-%s-%s" % (name, qn, jn), *rest)
+    for name, *rest in _OV2_urls('"', "/", key, m("openai"), "my_service_client_secret", vals):
+        row("url-%s-skproj" % name, *rest)
+
+    # wk: a wrapped key (its halves are planted), alone and after another key,
+    # whose own scan runs over it in the first pass
+    sk = "sk_" + "live_" + "Qw8Er7Ty6Ui5Op4As3Df2Gh1"
+    xo = "xoxb-" + "1234567890-" + "Zx1Cv2Bn3Mq4Wl5Kj6Hg7Fd8"
+    g2 = "ghp_" + "Lk9Jh8Gf7Ds6Aq5Pw4Oe3Ir2Ut1Yz0Xc9Vb8"
+    h, t = sk[:23], sk[23:]
+    wk, xo12 = h + nl + t, xo[:12] + nl + xo[12:]
+    row("wk-alone", wk, st, [h, t])
+    row("wk-after-gh", g2 + nl + wk, gh + nl + st, [h, t])
+    row("wk-after-gh-notes", g2 + nl + nl + "notes" + nl + wk, gh + nl + nl + "notes" + nl + st, [h, t])
+    row("wk-after-wrapped-slack", xo12 + nl + wk, sl + nl + st, [h, t, xo[12:]])
+    row("wk-after-ant-spaces", ant + " " + h + " " + t, m("anthropic"), [h, t])
+    row("wk-assigned", "A=" + g2 + nl + "B=" + wk, "A=" + gh + "=" + st, [h, t])
+    row("wk-after-gh-crlf", g2 + "\r\n" + h + "\r\n" + t, gh + "\r\n" + st, [h, t])
+    row("wk-two-after-gh", g2 + nl + wk + nl + xo12, gh + nl + st + nl + sl, [h, t, xo[12:]])
+    row("wk-slack-alone-cut20", xo[:20] + nl + xo[20:], sl, [xo[20:]])
+    # wk-limit: a wrapped Slack token after a wrapped key. Its HEAD already
+    # reads as a token and goes alone, so its TAIL stays for good. LIMIT,
+    # master's own: settled master shows the same tail.
+    for cut in (18, 20, 30):
+        row("wk-limit-slack-tail-cut%d" % cut, wk + nl + xo[:cut] + nl + xo[cut:],
+            st + nl + sl + nl + xo[cut:], [h, t], [xo[cut:]])
+    row("wk-limit-slack-tail-after-gh", g2 + nl + wk + nl + xo[:20] + nl + xo[20:],
+        gh + nl + st + nl + sl + nl + xo[20:], [h, t], [xo[20:]])
+
+    # al: values the allowlist knows (placeholders, paths) are LEFT, by ruling;
+    # the near misses go. In al-key the name survives the key before it: there
+    # the assignment patterns do the work, not the orphan step.
+    for name, v, left in [("path2", "/run/secrets/db_password", True), ("env-braces", "${DB_PASS}", True),
+                          ("placeholder", "<your-token-here>", True), ("x8", "xxxxxxxx", True),
+                          ("path1", "/secrets", False), ("x7", "xxxxxxx", False),
+                          ("tilde-path", "~/.ssh/id_ed25519", False), ("word", "changeme", False)]:
+        pieces = ([], [v]) if left else ([v], [])
+        row("al-" + name, gh + "=" + v, gh + "=" + (v if left else ov), *pieces)
+        row("al-q-" + name, gh + '="' + v + '"', gh + '="' + (v if left else ov) + '"', *pieces)
+        row("al-key-" + name, ghp + nl + "DB_PASSWORD=" + v, gh + nl + "DB_PASSWORD=" + (v if left else ca), *pieces)
+
+    # bm: a key as the user of a URL, whose marker the URL pattern cuts in half
+    cut = "[REDACTED:" + m("url-credential")
+    row("bm-url", "db://" + key + "@h", "db://" + cut + "@h")
+    row("bm-url-value", "db://" + key + '="' + p1 + "/" + p3 + '"@h', "db://" + cut + "@h", [p1, p3])
+    row("bm-two", "db://" + key + "@h redis://" + ghp + "@h2", "db://" + cut + "@h redis://" + cut + "@h2")
+
+    # x: the nest that opens late. A slash in the orphan value blocks the URL
+    # pattern, so master settles in one pass and shows the value; the orphan
+    # step takes it, and only then does step 1 need a pass per level.
+    late = ghp + '="' + p1 + "/" + p3 + '"'
+    row("x-late-nest-07", nest(7, late), settled, [p1, p3])
+    cap("x-late-nest-08", nest(8, late), [p1, p3])
+    cap("x-late-nest-10", nest(10, late), [p1, p3])
+    # the budget is per text and per loop: side by side nothing adds up
+    row("x-two-nests-07", nest(7) + nl + nest(7), settled + nl + settled, [pw])
+    row("x-chain-08-nest-07", chain(8) + nl + nest(7),
+        " ab1 cd2 ef3 ".join([gh + "=" + ov] * 8) + nl + settled, [p1, pw])
+    # the nest's edge does not hang on the quote or on the name
+    row("x-single-quote-nest-07", nest(7, q="'"), settled, [pw])
+    cap("x-single-quote-nest-08", nest(8, q="'"), [pw])
+    row("x-token-nest-07", nest(7, name="API_TOKEN"), settled, [pw])
+    cap("x-token-nest-08", nest(8, name="API_TOKEN"), [pw])
+    return rows
+
+
+_OV2_ROWS = _OV2_build_rows()
+
+
+@pytest.mark.parametrize("text,clean", [
+    pytest.param(text, clean, id=label) for label, text, clean, _capped, _hidden, _shown in _OV2_ROWS])
+def test_ov2_text(text, clean):
+    assert redact_text(text)[0] == clean
+
+
+# Only the 'unsettled' count is pinned in these rows. The other counts add up
+# over the passes, and whether they should is open for the code order.
+@pytest.mark.parametrize("text,capped", [
+    pytest.param(text, capped, id=label) for label, text, _clean, capped, _hidden, _shown in _OV2_ROWS])
+def test_ov2_cap(text, capped):
+    out, counts = redact_text(text)
+    # the lone marker as INPUT is the marker, but nothing was capped
+    assert (out == _OV2_CAP) == (capped or text == _OV2_CAP)
+    assert counts.get("unsettled", 0) == (1 if capped else 0)
+
+
+def _OV2_calls_two_and_three(text):
+    out = redact_text(text)[0]
+    second = redact_text(out)
+    assert second == (out, {})
+    assert redact_text(second[0]) == (out, {})
+
+
+@pytest.mark.parametrize("text", [pytest.param(r[1], id=r[0]) for r in _OV2_ROWS])
+def test_ov2_calls_two_and_three(text):
+    _OV2_calls_two_and_three(text)
+
+
+@pytest.mark.parametrize("text", [pytest.param(r[1], id=r[0]) for r in _OV_ROWS])
+def test_ov2_old_rows_calls_two_and_three(text):
+    _OV2_calls_two_and_three(text)
+
+
+@pytest.mark.parametrize("text,hidden,shown", [
+    pytest.param(text, hidden, shown, id=label) for label, text, _clean, _capped, hidden, shown in _OV2_ROWS])
+def test_ov2_pieces(text, hidden, shown):
+    out = redact_text(text)[0]
+    assert [p for p in hidden if p in out] == []
+    assert [p for p in shown if p not in out] == []
+
+
+def test_ov2_broken_markers():
+    """The old code's own defect: the URL pattern cuts a marker in half. Nothing
+    is shown by it. The number is pinned so that a change is seen."""
+    broken = sum(redact_text(r[1])[0].count("[REDACTED:[REDACTED:") for r in _OV2_ROWS)
+    assert broken == 61
