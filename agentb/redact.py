@@ -404,8 +404,8 @@ _CONTEXT_PATTERNS = [
     # A QUOTED value: an opening quote (", ' or \") runs to the same closing
     # quote on the same line, and may hold spaces and the other kind of quote,
     # never a backslash or a newline. The lookahead finds that closing quote
-    # first (group qm). With none, or when the whole quoted text is spared as
-    # above, the word right after the opening quote is read alone.
+    # first (group qm). With none, the word right after the opening quote is
+    # read alone. Quoted text that the allowlist spares stays whole.
     # Known limits: a short flag (-p X, -pX, -u user:X) cannot be told from a
     # port or a path by shape, and a short lowercase password reads as prose.
     ("credential-assignment", re.compile(

@@ -1481,7 +1481,7 @@ def _FV_build_rows():
         "p1k": (F + q("a b " + G + ": " + S8 + " c") + " run", F + q(CA) + " run"),
         "p1l": (F + SQ + "a b " + G + "=" + q("x y") + SQ, F + SQ + CA + SQ),
         "p1m": (F + q("ab cd " + G + "=") + S8 + q(" z"), F + q(CA) + OV + q(" z")),
-        # p2: the word Bearer after a flag
+        # p2: the word Bearer, after a flag or before a NAME=value
         "p2a": (AB + V, "tool --authorization " + CA + " " + BT),
         "p2b": ("tool --auth-token Bearer " + V + " run", "tool --auth-token " + CA + " " + BT + " run"),
         "p2c": ("tool --authorization " + q("Bearer " + V), "tool --authorization " + q(CA)),
