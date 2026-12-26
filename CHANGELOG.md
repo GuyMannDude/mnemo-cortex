@@ -16,8 +16,9 @@ background while the server is already answering (the Fixed entry says
 what is skipped). Only archived transcripts are redacted again: a
 memory or a fact saved before this release keeps the text it was saved
 with. A secret that was readable before should be changed at its
-source; hiding it now does not undo that. The bridge is loaded when the
-MCP client starts, so restart the client to get 2.44.0.
+source; hiding it now does not undo that. A bridge run from a checkout
+is loaded when the MCP client starts, so restart the client to get
+2.44.0. The Claude Desktop bundle stays on bridge 2.43.1.
 
 ### Added
 
@@ -25,7 +26,7 @@ MCP client starts, so restart the client to get 2.44.0.
 
 ### Changed
 
-- `tools/transcript-ship.py`: a run now stops at the first transport error (a timeout included) instead of trying every remaining file against a dead link. That file counts as failed, a `STOP` line names it and how many files were left, the summary still prints and unsent files keep their state. New `--connect-timeout` (default 10 seconds); `--timeout` is now the wait for the answer and its default went from 300 to 120 seconds. HTTP-level failures (a non-200 answer, a 409, a paused server) still go on to the next file. Exit codes are unchanged.
+- `tools/transcript-ship.py`: a run now stops at the first transport error (a timeout included) instead of trying every remaining file against a dead link. That file counts as failed, a `STOP` line names it and how many files were left, the summary still prints and unsent files keep their state. New `--connect-timeout` (default 10 seconds); `--timeout` is now the read timeout (the longest wait for the server's answer to one upload) and its default went from 300 to 120 seconds. HTTP-level failures (a non-200 answer, a 409, a paused server) still go on to the next file. Exit codes are unchanged.
 
 ### Fixed
 
