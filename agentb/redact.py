@@ -26,6 +26,7 @@ import asyncio
 import re
 import sys
 import time
+from functools import partial
 
 # GIL hand-off (#7620). A big transcript upload is redacted in a worker
 # thread: tens of thousands of redact_text calls in a row. Without a
@@ -256,28 +257,112 @@ _SPLIT_KEY_RE = re.compile(
     r"[A-Za-z0-9_-]{0,256}(?:" + _KEY_GAP + r"[A-Za-z0-9_-]{1,256}){1,4}")
 
 
-def _redact_split_keys(text: str, found: dict[str, int]) -> str:
-    def _sub(m: re.Match) -> str:
-        raw = m.group(0)
-        gaps = list(_KEY_GAP_RE.finditer(raw))
-        starts = [0] + [g.end() for g in gaps]
-        ends = [g.start() for g in gaps] + [len(raw)]
-        frags = [raw[a:b] for a, b in zip(starts, ends)]
-        best = None
-        for k in range(1, len(frags) + 1):
-            if k > 1 and _PROSE_FRAG_RE.fullmatch(frags[k - 1]):
+def _join_runs(raw: str):
+    """The longest join of the leading runs of a loose match that is a key by
+    the strict patterns: (kind, [(start, end), ...] of its runs), or None."""
+    gaps = list(_KEY_GAP_RE.finditer(raw))
+    starts = [0] + [g.end() for g in gaps]
+    ends = [g.start() for g in gaps] + [len(raw)]
+    runs = list(zip(starts, ends))
+    best = None
+    joined = ""
+    for k, (a, b) in enumerate(runs, 1):
+        if k > 1 and _PROSE_FRAG_RE.fullmatch(raw[a:b]):
+            break
+        joined += raw[a:b]
+        for kind, pat in _VENDOR_STRICT:
+            if pat.fullmatch(joined):
+                best = (kind, runs[:k])
                 break
-            joined = "".join(frags[:k])
-            for kind, pat in _VENDOR_STRICT:
-                if pat.fullmatch(joined):
-                    best = (kind, k)
-                    break
+    return best
+
+
+def _redact_split_keys(text: str, found: dict[str, int], places: list) -> str:
+    edits: list[tuple[int, int, int]] = []
+
+    def _sub(m: re.Match, base: int = 0) -> str:    # base: where m.string starts in text
+        raw = m.group(0)
+        at = base + m.start()
+        best = _join_runs(raw)
         if best is None:
-            return raw[:1] + _SPLIT_KEY_RE.sub(_sub, raw[1:])
-        kind, k = best
+            return raw[:1] + _SPLIT_KEY_RE.sub(partial(_sub, base=at + 1), raw[1:])
+        kind, runs = best
+        end = runs[-1][1]
         found[kind] = found.get(kind, 0) + 1
-        return REPLACEMENT_FMT.format(kind=kind) + raw[ends[k - 1]:]
-    return _SPLIT_KEY_RE.sub(_sub, text)
+        marker = REPLACEMENT_FMT.format(kind=kind)
+        edits.append((at, at + end, len(marker)))
+        return marker + raw[end:]
+
+    out = _SPLIT_KEY_RE.sub(_sub, text)
+    _carry(places, edits)
+    return out
+
+
+# ── The rest of a wrapped key, by PLACE ──
+# The split-key scan resumes after its whole loose match, so a wrapped key
+# that starts inside that match is never offered as one: a strict pattern may
+# then take its first half and leave the second. So redact_text notes the
+# places of every such key's runs in the text it is given, carries the places
+# through each replacement, and hides what still stands there once the
+# patterns have settled. By place, never by the run's text: the same word
+# elsewhere is not the key.
+def _find_places(text: str) -> list:
+    """[(start, end, kind), ...], in order and apart: the runs of every
+    wrapped key the split-key rule joins, offered from EVERY prefix."""
+    spans = []
+    m = _SPLIT_KEY_RE.search(text)
+    while m is not None:
+        best = _join_runs(m.group(0))
+        if best is not None and len(best[1]) > 1:
+            spans += [(m.start() + a, m.start() + b, best[0]) for a, b in best[1]]
+        m = _SPLIT_KEY_RE.search(text, m.start() + 1)
+    return _merge_places(spans)
+
+
+def _merge_places(spans: list) -> list:
+    places: list = []
+    for a, b, kind in sorted(spans):
+        if places and a < places[-1][1]:
+            places[-1] = (places[-1][0], max(b, places[-1][1]), places[-1][2])
+        else:
+            places.append((a, b, kind))
+    return places
+
+
+def _carry(places: list, edits: list) -> None:
+    """Move places (in place) to where they stand after edits: (start, end,
+    new length), in order and apart. What an edit covered is gone from them."""
+    if not places or not edits:
+        return
+    moved = []
+    i = shift = 0
+    for a, b, kind in places:
+        while i < len(edits) and edits[i][1] <= a:
+            shift += edits[i][2] - (edits[i][1] - edits[i][0])
+            i += 1
+        j, sh = i, shift
+        while j < len(edits) and edits[j][0] < b:
+            s, e, new = edits[j]
+            if s > a:
+                moved.append((a + sh, s + sh, kind))
+            a = max(a, e)
+            sh += new - (e - s)
+            j += 1
+        if a < b:
+            moved.append((a + sh, b + sh, kind))
+    places[:] = moved
+
+
+def _hide_places(text: str, places: list, found: dict[str, int]) -> str:
+    out = []
+    pos = 0
+    for a, b, kind in places:
+        out += [text[pos:a], REPLACEMENT_FMT.format(kind=kind)]
+        found[kind] = found.get(kind, 0) + 1
+        pos = b
+    out.append(text[pos:])
+    return "".join(out)
+
 
 # Values that look secret-shaped to the generic-assignment pattern but are
 # clearly not credentials (paths, placeholders, env-var references).
@@ -294,7 +379,7 @@ _GENERIC_VALUE_ALLOWLIST = re.compile(
 # A value left with no name: a step above can take the NAME of the next
 # NAME=value for a key fragment or a password, and the value is then left
 # behind, right after the marker and its sign. NOT in SECRET_PATTERNS: it may
-# only run on text those patterns have finished with (see redact_text). Its
+# only run on text those patterns have finished with (see _settle). Its
 # own marker does not trigger it.
 _ORPHAN_PATTERNS = [("orphan-value", re.compile(
     r"\[REDACTED:(?!orphan-value\])[\w-]{1,40}\][ \t]*[=:][ \t]*"
@@ -303,8 +388,10 @@ _ORPHAN_PATTERNS = [("orphan-value", re.compile(
 _MAX_RUNS = 8
 
 
-def _apply_patterns(text: str, found: dict[str, int], patterns) -> str:
+def _apply_patterns(text: str, found: dict[str, int], patterns, places: list) -> str:
     for kind, pattern in patterns:
+        edits: list[tuple[int, int, int]] = []
+        size = len(REPLACEMENT_FMT.format(kind=kind))
         if "val" in pattern.groupindex:
             # Value-capturing patterns: redact only the value, and skip values
             # that are clearly placeholders/paths (see allowlist).
@@ -315,18 +402,53 @@ def _apply_patterns(text: str, found: dict[str, int], patterns) -> str:
                 found[_kind] = found.get(_kind, 0) + 1
                 # Splice by span: str.replace would hit the first copy of the
                 # value, which can sit inside the NAME ("password": "pass").
+                edits.append((m.start("val"), m.end("val"), size))
                 s, e = m.start("val") - m.start(), m.end("val") - m.start()
                 return m.group(0)[:s] + REPLACEMENT_FMT.format(kind=_kind) + m.group(0)[e:]
             text = pattern.sub(_sub, text)
         else:
+            if places:
+                edits = [(*m.span(), size) for m in pattern.finditer(text)]
             text, n = pattern.subn(REPLACEMENT_FMT.format(kind=kind), text)
             if n:
                 found[kind] = found.get(kind, 0) + n
+        _carry(places, edits)
     return text
 
 
 def redact_text(text: str) -> tuple[str, dict[str, int]]:
     """Redact secrets in `text`. Returns (clean_text, {kind: count}).
+
+    _settle runs the patterns until nothing changes. Then what still stands of
+    a wrapped key noted in the input (carried by place), or found in the
+    settled text, is hidden, and if there was any, all of it runs again: at
+    most _MAX_RUNS times, then the cap of _settle.
+
+    A second call on a result returns that result and an empty dict: the
+    patterns change nothing in it and no wrapped key is found in it. So does
+    the cap marker alone as input.
+    """
+    if not text:
+        return text, {}
+    found: dict[str, int] = {}
+    _maybe_yield()
+    places = _find_places(text)
+    for _ in range(_MAX_RUNS + 1):
+        text = _settle(text, found, places)
+        if "unsettled" in found:
+            return text, found
+        places = _merge_places(places + _find_places(text))
+        if not places:
+            return text, found
+        text = _hide_places(text, places, found)
+        places = []
+    found["unsettled"] = 1
+    return REPLACEMENT_FMT.format(kind="unsettled"), found
+
+
+def _settle(text: str, found: dict[str, int], places: list) -> str:
+    """The pattern loops. Returns the settled text; `found` and `places` are
+    updated in place.
 
     Order: one replacement can open the way for another, so SECRET_PATTERNS
     (with the split-key step before them) run until a pass changes nothing.
@@ -351,30 +473,23 @@ def redact_text(text: str) -> tuple[str, dict[str, int]]:
     The counts are replacements made over all passes, not secrets found: one
     secret can count more than once (that nest with one level holds one
     password and counts url-credential 2, credential-assignment 1).
-
-    A second call on a result returns that result and an empty dict. So does
-    the cap marker alone as input.
     """
-    if not text:
-        return text, {}
-    found: dict[str, int] = {}
-    _maybe_yield()
     for _ in range(_MAX_RUNS + 1):
         for _ in range(_MAX_RUNS + 1):   # both loops: _MAX_RUNS changing passes, then one that must change nothing
             run_start = text
             if _SPLIT_KEY_RE.search(text):
-                text = _redact_split_keys(text, found)
-            text = _apply_patterns(text, found, SECRET_PATTERNS)
+                text = _redact_split_keys(text, found, places)
+            text = _apply_patterns(text, found, SECRET_PATTERNS, places)
             if text == run_start:
                 break
         else:
             break
         settled = text
-        text = _apply_patterns(text, found, _ORPHAN_PATTERNS)
+        text = _apply_patterns(text, found, _ORPHAN_PATTERNS, places)
         if text == settled:
-            return text, found
+            return text
     found["unsettled"] = 1
-    return REPLACEMENT_FMT.format(kind="unsettled"), found
+    return REPLACEMENT_FMT.format(kind="unsettled")
 
 
 def _is_credential_value(value) -> bool:

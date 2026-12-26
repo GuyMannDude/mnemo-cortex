@@ -833,13 +833,13 @@ def _OV2_build_rows():
     row("wk-two-after-gh", g2 + nl + wk + nl + xo12, gh + nl + st + nl + sl, [h, t, xo[12:]])
     row("wk-slack-alone-cut20", xo[:20] + nl + xo[20:], sl, [xo[20:]])
     # wk-limit: a wrapped Slack token after a wrapped key. Its HEAD already
-    # reads as a token and goes alone, so its TAIL stays for good. LIMIT,
-    # master's own: settled master shows the same tail.
+    # reads as a token and goes alone. That left its TAIL shown for good: a
+    # LIMIT of v4.29.3. The tail's place is noted in the input now, so it goes too.
     for cut in (18, 20, 30):
         row("wk-limit-slack-tail-cut%d" % cut, wk + nl + xo[:cut] + nl + xo[cut:],
-            st + nl + sl + nl + xo[cut:], [h, t], [xo[cut:]])
+            st + nl + sl + nl + sl, [h, t, xo[cut:]])
     row("wk-limit-slack-tail-after-gh", g2 + nl + wk + nl + xo[:20] + nl + xo[20:],
-        gh + nl + st + nl + sl + nl + xo[20:], [h, t], [xo[20:]])
+        gh + nl + st + nl + sl + nl + sl, [h, t, xo[20:]])
 
     # al: values the allowlist knows (placeholders, paths) are LEFT, by ruling;
     # the near misses go. In al-key the name survives the key before it: there
@@ -928,3 +928,253 @@ def test_ov2_broken_markers():
     is shown by it. The number is pinned so that a change is seen."""
     broken = sum(redact_text(r[1])[0].count("[REDACTED:[REDACTED:") for r in _OV2_ROWS)
     assert broken == 61
+
+
+# ── Wrapped keys, by PLACE. A key wrapped over lines that starts inside another
+# key's loose match is never offered to the split-key step, so all or part of it
+# stayed. redact_text now notes the place of every run of every wrapped key in
+# the input, moves the places along with each replacement, and hides what still
+# stands there when the loops have settled. It looks for wrapped keys in the
+# settled text too. After a hide the loops run again. Made-up values only.
+# No count is pinned in these rows.
+_WK3_B1 = "Qw8Er7Ty6Ui5Op4As3Df2Gh1Jk0Lz9Xc8Vb7Nm6Qa5Ws4Ed3"
+_WK3_B2 = "Zx1Cv2Bn3Mq4Wl5Kj6Hg7Fd8Sa9Po0Iu1Yt2Re3Wq4Mn5Bv6"
+_WK3_B3 = "Lk9Jh8Gf7Ds6Aq5Pw4Oe3Ir2Ut1Yz0Xc9Vb8Nm7Qa6Ws5Ed4"
+_WK3_B4 = "Tg5Yh6Uj7Ik8Ol9Pq0Az1Sx2Dc3Fv4Gb5Hn6Jm7Ku8Li9Mo0"
+_WK3_B5 = "Rf4Tg3Yh2Uj1Ik0Ol9Pa8Zs7Xd6Cf5Vg4Bh3Nj2Mk1Ql0Wp9"
+
+
+def _WK3_build_rows():
+    """The rows: (label, text, clean text, hidden pieces, shown pieces)."""
+    nl, m = "\n", _OV_marker
+    b1, b2, b3, b4, b5 = _WK3_B1, _WK3_B2, _WK3_B3, _WK3_B4, _WK3_B5
+    v1, v2, v3, pw = "Zq9" * 10, "Kp7Lm2" * 4, "hunter2" * 3, "s3cretpw"
+    an, gh, hf, npm = m("anthropic"), m("github"), m("huggingface"), m("npm")
+    oa, sl, st, ts = m("openai"), m("slack"), m("stripe"), m("tailscale")
+    ca, env = m("credential-assignment"), m("env-credential")
+    ga, ov = m("generic-assignment"), m("orphan-value")
+    g2 = "ghp_" + b3[:36]
+    ant = "sk-ant-" + "api03-" + ("Ab1_Cd2-" * 20)[:93] + "AA"
+    rows = []
+
+    def row(label, text, clean, hidden=(), shown=()):
+        rows.append((label, text, clean, list(hidden), list(shown)))
+
+    # pp: a vendor prefix in prose, short runs with a digit, then a wrapped key.
+    # The loose match joins prefix + runs + the key's HEAD; the tail must go too.
+    k = "hf_" + b4[:34]
+    hh, ht = k[:14], k[14:]
+    row("pp-4runs-wrapped", "sk-ant- a1 b2 c3 " + hh + nl + ht, an + nl + hf, [hh, ht])
+    row("pp-4runs-wrapped-3pieces", "sk-ant- a1 b2 c3 " + hh + nl + ht[:9] + nl + ht[9:],
+        an + nl + hf + nl + hf, [hh, ht[:9], ht[9:]])
+    row("pp-3runs-wrapped", "sk-ant- a1 b2 " + hh + nl + ht, an, [hh, ht])
+    row("pp-wrapped-alone", hh + nl + ht, hf, [hh, ht])
+
+    # nm: a NAME=value line behind a wrapped key. A scan that makes a bigger join
+    # takes the NAME, and the value is then out of reach of the patterns.
+    xs, xt = "xoxb-" + "1234567890-" + b2[:12], b2[12:24]
+    row("nm-slack-tail-then-password",
+        "hf_" + b5[:34] + nl + xs + nl + "  " + xt + "\r\n" + "PASSWORD=" + nl + nl + v1,
+        hf + nl + sl + nl + "  " + sl + "\r\n" + sl + "=" + nl + nl + ga, [xs, xt, v1])
+    h1, t1 = "hf_" + b4[:10], b4[10:34]
+    h2, t2 = "tskey-" + "auth-" + b1[:4], b1[4:14] + "SECRET"
+    row("nm-tailscale-secret-name",
+        "export" + nl + h1 + nl + "  " + t1 + nl + "\t" + h2 + " " + t2 + "=SHOPIFY_ADMIN_API_KEY = " + pw,
+        "export" + nl + hf + nl + "\t" + ts + "=" + ca + " = " + ov, [h1, t1, t2, pw])
+    a_h, a_t = "hf_" + b4[:8], b4[8:26] + "Password"
+    b_h, b_t = "tskey-" + "auth-" + b1[:4], b1[4:17] + "key"
+    c_h, c_t = "xoxb-" + "123", "4567890-" + b2[:21] + "KEY"
+    gh_h, gh_t = "ghp_" + b3[:26], b3[26:36]
+    row("nm-three-wrapped-then-api-key",
+        a_h + nl + a_t + nl + b_h + nl + b_t + nl + c_h + nl + "  " + c_t + nl + "\t"
+        + "API_KEY = " + v2 + "=x" + nl + gh_h + " " + gh_t,
+        hf + nl + ts + nl + "\tAPI_KEY = " + ga + "=" + ov + nl + gh, [a_t, b_t, c_t, v2, gh_h, gh_t])
+    d_h, d_t = "ghp_" + b3[:4], b3[4:30] + "cookie"
+    e_h, e_t = "ghp_" + b5[:28], b5[28:31] + "Token"
+    row("nm-password-empty-then-passphrase",
+        d_h + " " + d_t + nl + "\t" + e_h + nl + "  " + e_t + nl + "\t" + "PASSWORD=" + nl + "\t"
+        + "MASTER_PASSPHRASE_VALUE_X=" + v1 + nl + nl + "password = " + v2,
+        gh + nl + "\t" + gh + "=" + nl + "\t" + ga + "=" + ov + nl + nl + "password = " + ga, [d_t, e_h, e_t, v1, v2])
+    ak = ant[:-6] + "SECRET"
+    an_h, an_t = ak[:89], ak[89:]
+    f_h, f_t = "hf_" + b4[:20], b4[20:34]
+    n_h, n_t = "npm_" + b1[:11], b1[11:36]
+    row("nm-npm-tail-assigned",
+        "xoxb-" + "1234567890-" + b2[:24] + nl + an_h + nl + "  " + an_t + "\r\n" + f_h + nl + "  " + f_t + nl + "\t"
+        + n_h + " " + n_t + "=x" + nl + "SECRET: " + v3,
+        sl + nl + an + nl + "  " + an + "\r\n" + hf + nl + "\t" + npm + "=" + ov + nl + "SECRET: " + env,
+        [an_t, f_h, f_t, n_h, n_t, v3])
+
+    # rp: a wrapped key behind a literal backslash-n. The n is a word character,
+    # so the scan sees no key there. Shown = the release's own LIMIT. In the first
+    # row the pieces stand twice; only the text test says which copy is shown.
+    esc, r_h, r_t = "\\n", g2[:25], g2[25:]
+    row("rp-limit-repeat-behind-escape", r_h + nl + r_t + nl + "notes: ok" + esc + r_h + esc + r_t,
+        gh + nl + "notes: ok" + esc + r_h + esc + r_t, [], [r_h, r_t])
+    row("rp-first-behind-escape", "notes: ok" + esc + r_h + esc + r_t,
+        "notes: ok" + esc + r_h + esc + r_t, [], [r_h, r_t])
+
+    # rr: a NAME right behind a key is a later run of that key, so its place is
+    # hidden too. Its value is then bare: only the loops' second run hides it.
+    sp = "sk-" + "proj-" + b1[:48]
+    row("rr-name-swept-then-value", g2 + " " + sp + " SECRET: " + pw + nl + "  PASSWORD=",
+        gh + " " + oa + " " + oa + ": " + ov + nl + "  PASSWORD=", [pw])
+    row("rr-name-swept-then-value-ctl", sp + " SECRET: " + pw + nl + "  PASSWORD=",
+        oa + ": " + ov + nl + "  PASSWORD=", [pw])
+
+    # ch: PORT right behind the key counts as that key's later run and goes there.
+    # The PORT= lines below stand behind no key: every one of them stays, as in
+    # v4.29.3. The values are shown on purpose, in the ctl rows too (controls: no
+    # key, another name).
+    cv = [b4[i:i + 10] + "%02d" % i for i in range(9)]
+    for n in (1, 2, 8, 9):
+        row("ch-chain-%d" % n, g2 + " PORT=8080" + "".join(nl + "PORT=" + v for v in cv[:n]),
+            gh + "=" + ov + "".join(nl + "PORT=" + v for v in cv[:n]), [], cv[:n])
+    same = "x PORT=8080" + nl + "PORT=" + cv[0] + nl + "PORT=" + cv[1]
+    row("ch-chain-ctl-no-key", same, same, [], cv[:2])
+    row("ch-chain-ctl-other-name", g2 + " PORT=8080" + nl + "HOST=" + cv[0] + nl + "PORT=" + cv[1],
+        gh + "=" + ov + nl + "HOST=" + cv[0] + nl + "PORT=" + cv[1], [], cv[:2])
+
+    # lr: LIMIT. A run is read by its first 256 characters: those are hidden,
+    # the rest of a longer run is shown.
+    sk, xo = "sk_" + "live_" + b1[:24], "xoxb-" + "1234567890-" + b2[:24]
+    long_tail = "".join("%03d" % i + b4[i:i + 7] for i in range(30))
+    row("lr-limit-tail-run-300", sk[:23] + nl + sk[23:] + nl + xo[:20] + nl + long_tail,
+        st + nl + sl + nl + sl + long_tail[256:], [sk[:23], sk[23:], long_tail[:256]], [long_tail[256:]])
+
+    # x-wrapped: the bare prefix's loose match ends on the wrapped key's head and
+    # joins to nothing, so the patterns never take the key. Trial p9 hid a run only
+    # behind a marker and showed the whole key. Same text as bp-wrapped-behind-bare.
+    w = "ghp_" + b5[:36]
+    head, tail, bare = w[:20], w[20:], "hf_x ab1 cd2 ef3 "
+    two = bare + gh + " " + gh
+    row("x-wrapped-behind-bare-prefix", bare + head + " " + tail, two, [head, tail])
+    # x-prose-ctl: a lowercase word behind a key is never a run of it.
+    row("x-prose-ctl-lowercase",
+        g2 + " then restart." + nl + "PASSWORD=" + v3 + nl + "then check the log.",
+        gh + " then restart." + nl + "PASSWORD=" + ga + nl + "then check the log.", [v3], ["then check"])
+
+    # bp: a bare prefix and three short runs in front of a wrapped key: the patterns
+    # hide nothing of it. In the second row the tail ends in a NAME with a value.
+    row("bp-wrapped-behind-bare", bare + head + " " + tail, two, [head, tail])
+    row("bp-tail-ends-in-a-name", bare + head + " " + tail[:10] + "SECRET=" + pw,
+        two + "=" + ca, [head, tail[:10], pw])
+
+    # cy: a replacement in front of a noted place changes the length of the text, so
+    # the place must move: one row per kind of replacement. The words behind the key
+    # stay. A value's marker is LONGER than the value: there only the text test sees
+    # a place that did not move.
+    far, far_clean = " . " + bare + head + " " + tail + " . Then done", " . " + two + " . Then done"
+    n16, n20 = "npm_" + b1[:16], b1[16:36]
+    row("cy-after-split-key", n16 + nl + n20 + far, npm + far_clean, [head, tail], ["Then done"])
+    row("cy-after-whole-key", g2 + far, gh + far_clean, [head, tail], ["Then done"])
+    row("cy-after-value", "PASSWORD=" + v3 + far, "PASSWORD=" + ga + far_clean, [head, tail], ["Then done"])
+    row("cy-after-nested-split-key", "x sk-ant- q " + n16 + " " + n20 + far,
+        "x sk-ant- q " + npm + far_clean, [head, tail], ["Then done"])
+
+    # cl: another key inside a run cuts it; what is left of the run goes too. First
+    # row: the noted place is cut. Second row: the run is no key's run until the key
+    # inside it is hidden, so it is found in the settled text.
+    left, right = "xoxb-" + "1234567890-" + b3[:12], b1[:12]
+    row("cl-tail-cut-head-gone", bare + left + nl + right + "-" + "AIza" + "Sy" + b5[:33],
+        bare + sl + nl + sl + m("google"), [right])
+    row("cl-run-cut-by-a-key", bare + "tskey-auth-" + nl + b1[:20] + "-" + g2,
+        bare + ts + nl + ts + gh, [b1[:20]])
+
+    # sf: the tail is glued to a PEM block, so it is a key's run only once the block
+    # is hidden: found in the settled text.
+    row("sf-freed-by-pem", bare + head + nl + tail + "-----BEGIN " + "PRIVATE KEY-----" + nl
+        + "MIIEvQIBADANBgkqhkiG9w0B" + nl,
+        bare + gh + nl + gh + m("private-key") + nl, [head, tail])
+
+    # pr: a word, a date or a NAME right behind a key goes with the key THERE. The
+    # same text where it stands behind no key stays. Trial p9 hid it by its text,
+    # behind any marker, and in pr-call-two a second call changed the result.
+    row("pr-word-behind-other-marker",
+        g2 + " Then restart." + nl + "PASSWORD=" + v3 + nl + "Then check the log.",
+        gh + " restart." + nl + "PASSWORD=" + ga + nl + "Then check the log.", [v3], ["Then check"])
+    row("pr-date-behind-other-marker",
+        "2026-12-26 10:01 key " + ant + nl + "2026-12-26 10:02 PASSWORD=" + v3 + nl + "2026-12-26 10:03 all fine",
+        "2026-12-26 10:01 key " + an + ":" + ov + " PASSWORD=" + ga + nl + "2026-12-26 10:03 all fine",
+        [ant, v3], [nl + "2026-12-26 10:03 all fine"])
+    row("pr-call-two",
+        g2 + " PORT=8080" + nl + "PORT=" + b4[:12] + nl + "PORT=" + b4[12:24] + nl + bare + head + " " + tail + " PORT",
+        gh + "=" + ov + nl + "PORT=" + b4[:12] + nl + "PORT=" + b4[12:24] + nl + two + " " + gh,
+        [head, tail], [b4[:12], b4[12:24]])
+
+    # nc: links of a wrapped key behind a bare prefix, hung on a NAME behind a key.
+    # All are noted in the input and go in one hide, so their number does not count
+    # toward the cap. Trial p9 gave the cap marker for both rows.
+    for n in (8, 9):
+        row("nc-links-%d" % n, g2 + " " + sp + " SECRET" + ("=" + bare + head + " " + tail) * n + "=" + pw,
+            gh + " " + oa + " " + oa + ("=" + ov + " ab1 cd2 ef3 " + gh + " " + gh) * n + "=" + ov,
+            [head, tail, pw])
+    return rows
+
+
+_WK3_ROWS = _WK3_build_rows()
+
+
+@pytest.mark.parametrize("text,clean", [
+    pytest.param(text, clean, id=label) for label, text, clean, _hidden, _shown in _WK3_ROWS])
+def test_wk3_text(text, clean):
+    assert redact_text(text)[0] == clean
+
+
+@pytest.mark.parametrize("text", [pytest.param(r[1], id=r[0]) for r in _WK3_ROWS])
+def test_wk3_calls_two_and_three(text):
+    out = redact_text(text)[0]
+    second = redact_text(out)
+    assert second == (out, {})
+    assert redact_text(second[0]) == (out, {})
+
+
+@pytest.mark.parametrize("text,hidden,shown", [
+    pytest.param(text, hidden, shown, id=label) for label, text, _clean, hidden, shown in _WK3_ROWS])
+def test_wk3_pieces(text, hidden, shown):
+    out = redact_text(text)[0]
+    assert [p for p in hidden if p in out] == []
+    assert [p for p in shown if p not in out] == []
+
+
+def test_wk3_not_capped():
+    """No row comes back as the cap marker, however many lines or links it has."""
+    assert [r[0] for r in _WK3_ROWS if redact_text(r[1])[0] == _OV_marker("unsettled")] == []
+
+
+def test_wk3_blocks_stand_alone():
+    """All rows in one text, a line with a dot between them, come out as they do
+    one by one. A rule that hides by TEXT breaks this: a word noted in one row is
+    then hidden in another."""
+    dot = "\n.\n"
+    alone = dot.join(redact_text(r[1])[0] for r in _WK3_ROWS)
+    assert redact_text(dot.join(r[1] for r in _WK3_ROWS))[0] == alone
+
+
+def test_wk3_hide_cap_fails_closed(monkeypatch):
+    """A finder that never comes back empty: the hides are capped and the whole
+    text goes, like the loops' own cap. The finder is faked here."""
+    monkeypatch.setattr("agentb.redact._find_places", lambda text: [(0, 1, "github")])
+    out, counts = redact_text("plain words")
+    assert out == _OV_marker("unsettled")
+    assert counts["unsettled"] == 1
+
+
+def _WK3_distinct(n, before="", between=" "):
+    """n DIFFERENT wrapped keys: identical ones hide a quadratic."""
+    return between.join(before + "hf_" + "%06d" % i + _WK3_B1[:14] + "\n" + _WK3_B2[:14] + ("%06d" % i)[::-1]
+                        for i in range(n))
+
+
+@pytest.mark.parametrize("text", [
+    # seconds, measured once, run alone: the by-place rule (trial p10) / v4.29.3
+    pytest.param("sk-ant- " * 12000, id="time-bare-prefixes-12000"),   # 0.24 s / 0.09 s
+    pytest.param(_WK3_distinct(12000), id="time-distinct-wrapped-12000"),   # 1.33 s / 0.98 s
+    pytest.param("ghp_" + _WK3_B3[:36] + " PORT" * 20000, id="time-swept-run-20000"),   # 0.13 s / 0.13 s
+    pytest.param(_WK3_distinct(6000, before="hf_x ab1 cd2 ef3 ", between=" . "), id="time-bare-wrapped-6000"),   # 1.04 s / 0.33 s
+])
+def test_wk3_time(text):
+    import time
+    t0 = time.monotonic()
+    redact_text(text)
+    assert time.monotonic() - t0 < 5.0
