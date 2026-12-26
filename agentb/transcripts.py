@@ -66,7 +66,8 @@ SCHEMA_VERSION = 1
 # key=value, Cookie headers). 6 = 4.26.2 (keys split by whitespace).
 # 7 = 4.26.3 (a leading half of a key standing alone).
 # 8 = 4.29.3 (a value left behind its taken name; passes until settled).
-REDACTION_VERSION = 8
+# 9 = after 4.29.3 (a wrapped key's runs by place, offered from every prefix).
+REDACTION_VERSION = 9
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);

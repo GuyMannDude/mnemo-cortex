@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Redactor: a vendor key split by a line break or spaces is now hidden wherever it starts. The split-key step continued after its whole loose match, so a wrapped key that began inside another match was never read as one key: the rest of it stayed readable behind the marker of the key before it, or, behind a bare prefix such as `hf_x` and a few short words, all of it did. `redact_text` now notes the place of every piece of every such key in the text it is given, moves the places along with each replacement, and hides what still stands there once the patterns have settled. It goes by place, not by text, so the same word elsewhere is left alone. `REDACTION_VERSION` 8 → 9: archived transcripts are run through the new rule again at the next server start (skipped: the archive of an agent configured read-only, and a stored file that cannot be read). On a sample of our own transcripts the redactor took about a quarter longer. Known limits: a key broken into more than five pieces, or with a later piece of only lowercase letters, can stay shown in part or whole; only the first 256 characters of a piece are read, so the rest of a longer one stays shown; a wrapped key right behind a literal `\n` (JSON-escaped text) is not seen; a plain word that follows a key can be taken for its next piece, now in a few more places than before (`Then` in `key key Then restart`); and wrapped keys glued to each other with nothing between them are not told apart: they can stay shown, or a long row of them can reach the cap, where the whole text becomes `[REDACTED:unsettled]`.
+
 ## v4.29.3 — the redactor hides a value left behind a name it took; MCP bridge 2.44.0 says when the checkout is not the deployed commit; the transcript shipper stops at a dead link (2026-12-25)
 
 This release tags the 3 entries in this section (1 Added, 1 Changed,
