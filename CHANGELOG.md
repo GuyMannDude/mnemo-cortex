@@ -26,7 +26,7 @@ is loaded when the MCP client starts, so restart the client to get
 
 ### Changed
 
-- `tools/transcript-ship.py`: a run now stops at the first transport error (a timeout included) instead of trying every remaining file against a dead link. That file counts as failed, a `STOP` line names it and how many files were left, the summary still prints and unsent files keep their state. New `--connect-timeout` (default 10 seconds); `--timeout` is now the read timeout (the longest wait for the server's answer to one upload) and its default went from 300 to 120 seconds. HTTP-level failures (a non-200 answer, a 409, a paused server) still go on to the next file. Exit codes are unchanged.
+- `tools/transcript-ship.py`: a run now stops at the first transport error (a timeout included) instead of trying every remaining file against a dead link. That file counts as failed, a `STOP` line names it and how many files were left, the summary still prints and unsent files keep their state. New `--connect-timeout` (default 10 seconds); `--timeout` is now the read timeout (the longest wait for data from the server during one upload) and its default went from 300 to 120 seconds. HTTP-level failures (a non-200 answer, a 409, a paused server) still go on to the next file. Exit codes are unchanged.
 
 ### Fixed
 
