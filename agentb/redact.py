@@ -81,12 +81,17 @@ _CREDENTIAL_KEY_RE = re.compile(_CREDENTIAL_NAME)
 # CC ruling I1 (#3837): no bare UPPERCASE *_KEY here -- SORT_KEY=created_at
 # is config, not a secret. A *_KEY gets the 6 floor only after a credential
 # word (any case); a bare *_KEY keeps 16 (env-credential).
-_ASSIGN_NAME = (
-    r"(?<![A-Za-z0-9_.-])"
+_ASSIGN_WORD = (
     r"(?i:[a-z0-9_.-]*(?:password|passwd|passphrase|secret|token|credentials?|"
     r"authorization|cookie|(?:api|access|secret|private|client|signing|encryption|"
     r"master|auth|session|service)[_-]?key))"
 )
+_ASSIGN_NAME = r"(?<![A-Za-z0-9_.-])" + _ASSIGN_WORD
+# A command-line flag that names a credential: a name that starts with a dash
+# and ENDS in one of the words above (--password, --api-key, -token; not
+# --token-file or --max-tokens). Used for an argv list (redact_obj); in text
+# the flag pattern in _CONTEXT_PATTERNS reads the same names.
+_FLAG_RE = re.compile(r"--?" + _ASSIGN_WORD)
 
 # Each entry: (kind, compiled pattern). Order matters only for overlapping
 # matches (first pattern wins via the combined scan below); more specific
@@ -385,6 +390,45 @@ _ORPHAN_PATTERNS = [("orphan-value", re.compile(
     r"\[REDACTED:(?!orphan-value\])[\w-]{1,40}\][ \t]*[=:][ \t]*"
     r"(?:\\?(?P<q>[\"']))?(?!\[REDACTED:)"
     r"(?P<val>(?(q)(?:(?!(?P=q))[^\r\n\\])+|[^\s\"'\\]+))"))]
+
+# A value known only by the words before it. NOT in SECRET_PATTERNS: these run
+# last, on text that everything above has finished with (see redact_text), so
+# they can only hide more. Run earlier, they would cut into a value that
+# another pattern hides whole, and leave the rest of it shown.
+_CONTEXT_PATTERNS = [
+    # A flag, blanks, then its value (--password X, as a command line prints
+    # it): one word of 6 or more characters. The word is spared when it is
+    # another flag, a command substitution ($( or a backtick), something the
+    # allowlist above spares, or a plain lowercase word under 16 characters
+    # (prose: "the --password flag").
+    # A QUOTED value: an opening quote (", ' or \") runs to the same closing
+    # quote on the same line, and may hold spaces and the other kind of quote,
+    # never a backslash or a newline. The lookahead finds that closing quote
+    # first (group qm). With none, or when the whole quoted text is spared as
+    # above, the word right after the opening quote is read alone.
+    # Known limits: a short flag (-p X, -pX, -u user:X) cannot be told from a
+    # port or a path by shape, and a short lowercase password reads as prose.
+    ("credential-assignment", re.compile(
+        rf"(?=-){_ASSIGN_NAME}[ \t]++"
+        r"(?:(?P<fq>\\(?=\")|)(?P<qc>[\"'])"
+        r"(?:(?=(?!-|\$\(|`|[a-z]{1,15}(?P=fq)(?P=qc))_Q{6,}+(?P=fq)(?P=qc))(?P<qm>))?)?"
+        r"(?(qm)|(?!-|\$\(|[a-z]{1,15}(?![^\s\"'\\`])))"
+        r"(?P<val>(?(qm)_Q++|[^\s\"'\\`]{6,}+))"
+        .replace("_Q", r"(?:(?!(?P=qc))[^\\\n])"))),
+    # An Authorization header that is not Bearer (Basic, Token, Digest, or no
+    # scheme at all). The scheme word stays; the value after it goes at 8 or
+    # more characters, a value with no scheme word at 16 or more. A plain
+    # lowercase word under 16 characters is prose ("Authorization: required
+    # for all endpoints"). A scheme word is at most 15 characters (letters,
+    # digits, _ and -, as in SCRAM-SHA-256): a first word of 16 or more is the
+    # value itself, and the text after it stays. Known limit: a raw value of 15
+    # or fewer characters followed by more text reads as a scheme word.
+    ("credential-assignment", re.compile(
+        r"(?<![\w-])(?i:authorization)[ \t]*:[ \t]*+"
+        r"(?:(?P<sch>(?!(?i:bearer)(?![\w-]))[A-Za-z][\w-]{0,14}+[ \t]++))?"
+        r"(?![a-z]{1,15}(?![^\s\"'\\]))"
+        r"(?P<val>(?(sch)[^\s\"'\\]{8,}+|[^\s\"'\\]{16,}+))")),
+]
 _MAX_RUNS = 8
 
 
@@ -421,7 +465,8 @@ def redact_text(text: str) -> tuple[str, dict[str, int]]:
 
     _settle runs the patterns until nothing changes. Then what still stands of
     a wrapped key noted in the input (carried by place), or found in the
-    settled text, is hidden, and if there was any, all of it runs again: at
+    settled text, is hidden. When none is left, _CONTEXT_PATTERNS run once.
+    Each time either of the two changed something, all of it runs again: at
     most _MAX_RUNS times, then the cap of _settle.
 
     A second call on a result returns that result and an empty dict: the
@@ -438,10 +483,14 @@ def redact_text(text: str) -> tuple[str, dict[str, int]]:
         if "unsettled" in found:
             return text, found
         places = _merge_places(places + _find_places(text))
-        if not places:
-            return text, found
-        text = _hide_places(text, places, found)
-        places = []
+        settled = text
+        if places:
+            text = _hide_places(text, places, found)
+            places = []
+        else:
+            text = _apply_patterns(text, found, _CONTEXT_PATTERNS, places)
+            if text == settled:
+                return text, found
     found["unsettled"] = 1
     return REPLACEMENT_FMT.format(kind="unsettled"), found
 
@@ -503,6 +552,45 @@ def _is_credential_value(value) -> bool:
             and not _GENERIC_VALUE_ALLOWLIST.match(value))
 
 
+# Lists whose context sits in the NEIGHBOURING string (redact_obj). Read on the
+# strings as redact_text returns them, so these too can only hide more, and a
+# second call reads what the first one read:
+#  - an argv flag (_FLAG_RE, the whole element) then its value: the value
+#    goes whatever its length, unless it is empty, starts with a dash, or
+#    the allowlist spares it. A flag decides its pair alone: the pair rule
+#    below does not look at it (['--token', '--json'] stays);
+#  - an element ending in the word Bearer, then a bearer-shaped value;
+#  - a list of exactly two strings, a credential name then a credential
+#    value that is not itself a credential name (['X-Api-Key', '...']).
+_BEARER_BEFORE_RE = re.compile(r"(?i)(?<![\w-])bearer\s*$")
+_BEARER_VALUE_RE = re.compile(r"[A-Za-z0-9_\-./+=]{20,}")
+
+
+def _neighbour_kind(node: list, i: int) -> str | None:
+    """The kind node[i] is redacted as, given the string before it, or None."""
+    prev, item = node[i - 1], node[i]
+    if not (isinstance(prev, str) and isinstance(item, str)):
+        return None
+    if _FLAG_RE.fullmatch(prev):
+        if item and not item.startswith("-") and not _GENERIC_VALUE_ALLOWLIST.match(item):
+            return "credential-assignment"
+        return None
+    if _BEARER_BEFORE_RE.search(prev) and _BEARER_VALUE_RE.fullmatch(item):
+        return "bearer-token"
+    if (len(node) == 2 and _CREDENTIAL_KEY_RE.fullmatch(prev)
+            and _is_credential_value(item) and not _CREDENTIAL_KEY_RE.fullmatch(item)):
+        return "credential-field"
+    return None
+
+
+def _names_credential(node: dict) -> bool:
+    """True for a name/value record ({'name': 'API_KEY', 'value': '...'},
+    keys in any case, 'key' for 'name') whose name is a credential name."""
+    return any(isinstance(k, str) and k.lower() in ("name", "key")
+               and isinstance(v, str) and _CREDENTIAL_KEY_RE.fullmatch(v)
+               for k, v in node.items())
+
+
 def redact_obj(obj):
     """Recursively redact every string inside dicts/lists/strings.
 
@@ -521,7 +609,14 @@ def redact_obj(obj):
             _merge(counts)
             return clean
         if isinstance(node, list):
-            return [_walk(item) for item in node]
+            walked = [_walk(item) for item in node]
+            clean = list(walked)
+            for i in range(1, len(walked)):
+                kind = _neighbour_kind(walked, i)
+                if kind:
+                    totals[kind] = totals.get(kind, 0) + 1
+                    clean[i] = REPLACEMENT_FMT.format(kind=kind)
+            return clean
         if isinstance(node, dict):
             # v4.25.1: KEYS too. A secret used as a dict key (a tool_use
             # input keyed by a token, an attachment map) used to pass
@@ -531,6 +626,7 @@ def redact_obj(obj):
             # that lands on an occupied slot gets '#2', '#3', ... so every
             # value survives (review of 1717aeb).
             out: dict = {}
+            record = _names_credential(node)
             for key, value in node.items():
                 new_key = _walk(key) if isinstance(key, str) else key
                 if new_key in out:
@@ -551,7 +647,9 @@ def redact_obj(obj):
                             clean.append(_walk(item))
                     out[new_key] = clean
                     continue
-                if (isinstance(key, str) and _CREDENTIAL_KEY_RE.fullmatch(key)
+                if (isinstance(key, str)
+                        and (_CREDENTIAL_KEY_RE.fullmatch(key)
+                             or record and key.lower() == "value")
                         and _is_credential_value(value)):
                     # v4.25.3 (inspection #1): the key names a credential,
                     # so the value goes whatever its shape.

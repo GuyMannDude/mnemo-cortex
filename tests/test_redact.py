@@ -1178,3 +1178,546 @@ def test_wk3_time(text):
     t0 = time.monotonic()
     redact_text(text)
     assert time.monotonic() - t0 < 5.0
+
+
+# ── A value known only by the words BEFORE it: a flag that names a credential
+# (--password X), an Authorization header that is not Bearer, the string before
+# it in a list, the name in a name/value record. In text these patterns run last,
+# on settled text, so they can only hide more. Made-up values only.
+_FV_CA1 = {"credential-assignment": 1}
+_FV_V = "Qm7v" + "R2xT" + "k9Lp" + "W4zN" + "b8Hc" + "J3dF"   # 24 characters
+
+
+def _FV_build_rows():
+    """The rows, by group: lists of pytest.param. LIMIT marks a value that stays
+    readable: pinned so that a change is seen, not because it is wanted."""
+    m = _OV_marker
+    V = _FV_V
+    W = "Zt5n" + "Y8wK" + "p2Rm" + "V6qX" + "c4Lb" + "G9hD" + "s1Tz8E"     # 30
+    P = "Tr4n" + "Q8zW" + "2"                                              # 9
+    S8 = "Kx4m" + "P9qT"
+    S7, S6, S5, X16, X15 = S8[:7], S8[:6], S8[:5], V[:16], V[:15]
+    L15 = "qwert" + "yuiop" + "asdfg"                                      # lowercase only
+    L16 = L15 + "h"
+    A15 = "AbCdE" + "fGhIj" + "KlMnO"                                      # letters only
+    LONG = "a1" * 1050                                                     # 2100
+    DQ, SQ, BS, TICK, NL, TAB = '"', "'", "\\", "`", "\n", "\t"
+    CA, CF, BT = m("credential-assignment"), m("credential-field"), m("bearer-token")
+    G, X, OV, PKM = m("github"), m("x"), m("orphan-value"), m("private-key")
+    A, F, AB = "Authorization: ", "tool --db-password ", "tool --authorization Bearer "
+    K1, K2 = "ghp_" + V[:14], W + "HOST"      # a wrapped key; its second line ends in a NAME
+    PEM = "-----BEGIN " + "PRIVATE KEY-----" + NL + V + W + V + NL + "-----END " + "PRIVATE KEY-----"
+    rows = {}
+
+    def q(s, k=DQ):
+        return k + s + k
+
+    rows["flag"] = [
+        pytest.param("tool " + flag + " " + V + " run", "tool " + flag + " " + CA + " run", id=flag)
+        for flag in (
+            "--password", "--api-key", "--api_key", "--apikey", "--token", "--auth-token",
+            "--access-token", "--secret", "--client-secret", "--passphrase", "--db-password",
+            "--PASSWORD", "-token", "-password")
+    ]
+    rows["flag_shapes"] = [
+        pytest.param("mysql --password " + S8 + " -h db", "mysql --password " + CA + " -h db", id="then-flag"),
+        pytest.param("mysql --password '" + V + "' -h db", "mysql --password '" + CA + "' -h db",
+                     id="single-quoted"),
+        pytest.param('mysql --password "' + V + '" -h db', 'mysql --password "' + CA + '" -h db',
+                     id="double-quoted"),
+        pytest.param("tool --token my-secret-thing run", "tool --token " + CA + " run", id="lowercase-dashes"),
+        pytest.param("tool --password correcthorsebattery run", "tool --password " + CA + " run",
+                     id="lowercase-19"),
+        pytest.param("tool --token " + W, "tool --token " + CA, id="at-end"),
+    ]
+    rows["flag_spared"] = [
+        pytest.param("tool --token-file /home/u/.config/tool/token", id="token-file-home"),
+        pytest.param("tool --token-file ./secrets/tok.txt", id="token-file-relative"),
+        pytest.param("tool --password-file /run/secrets/db", id="password-file"),
+        pytest.param("docker login --password-stdin registry.test", id="password-stdin"),
+        pytest.param("tool --password --verbose --output out.json", id="flag-then-flags"),
+        pytest.param("tool --token --json", id="flag-then-flag"),
+        pytest.param("tool --max-tokens 4096 --model big", id="max-tokens"),
+        pytest.param("tool --tokenizer cl100k_base_tokenizer_v2", id="tokenizer"),
+        pytest.param("tool --secret-name myapp-prod-database-url", id="secret-name"),
+        pytest.param("tool --api-key $OPENAI_API_KEY run", id="env"),
+        pytest.param("tool --api-key ${OPENAI_API_KEY} run", id="env-braces"),
+        pytest.param("tool --token <your-token-here>", id="placeholder"),
+        pytest.param('tool --token "$(cat ~/.config/tool/token)"', id="quoted-cat"),
+        pytest.param("tool --token $(pass show tool/token)", id="dollar-paren"),
+        pytest.param("tool --token `cat tok`", id="backtick"),
+        pytest.param("tool --password /run/secrets/db_password", id="path"),
+        pytest.param("gh auth token", id="gh-auth-token"),
+        pytest.param("pytest -p no:cacheprovider tests/test_redact.py", id="short-p-plugin"),
+        pytest.param("mkdir -p /home/u/projects/thing/build", id="short-p-mkdir"),
+        pytest.param("ssh -p 2222 u@host.example.test", id="short-p-port"),
+        pytest.param("the --password flag takes the database password as its value", id="prose-takes"),
+        pytest.param("--token is required when running outside of CI pipelines", id="prose-required"),
+        pytest.param("pass --password option to set it, or use --token instead of it", id="prose-option"),
+        pytest.param("tool --cookie-jar /tmp/cookies-for-session.txt", id="cookie-jar"),
+        pytest.param("tool --key-file ~/.ssh/id_ed25519 --cert-file ./client.pem", id="key-file"),
+        pytest.param("aws s3 cp --sse-kms-key-id alias/my-very-long-key-alias s3://b/k", id="kms-key-id"),
+        pytest.param("tool --password [REDACTED:credential-assignment] run", id="already-redacted"),
+    ]
+    # LIMIT: a short flag cannot be told from a port, a path or a plugin by shape,
+    # and in text a short lowercase word after a flag reads as prose.
+    rows["flag_limit"] = [
+        pytest.param("mysql -u root -p " + V, id="short-p"),
+        pytest.param("mysql -u root -p" + V, id="short-p-glued"),
+        pytest.param("curl -u admin:" + V + " https://x.test", id="short-u"),
+        pytest.param("mysql --password hunter -h db", id="lowercase-word"),
+    ]
+    rows["flag_quoted"] = [
+        pytest.param("mysql --password " + DQ + P + " &3 horse" + DQ + " -h db",
+                     "mysql --password " + DQ + CA + DQ + " -h db", id="f5a"),
+        pytest.param("mysql --password " + SQ + P + " staple" + SQ + " -h db",
+                     "mysql --password " + SQ + CA + SQ + " -h db", id="f5b"),
+        pytest.param("mysql --password " + DQ + "correct horse " + P + DQ + " -h db",
+                     "mysql --password " + DQ + CA + DQ + " -h db", id="f5c"),
+        pytest.param("mysql --password " + BS + DQ + V + BS + DQ + " -h db",
+                     "mysql --password " + BS + DQ + CA + BS + DQ + " -h db", id="f5d"),
+        pytest.param("mysql --password " + BS + DQ + P + " two words" + BS + DQ + " -h db",
+                     "mysql --password " + BS + DQ + CA + BS + DQ + " -h db", id="f5e"),
+        pytest.param(json.dumps({"command": "mysql --password " + DQ + V + DQ + " -h db"}),
+                     json.dumps({"command": "mysql --password " + DQ + CA + DQ + " -h db"}), id="f5f"),
+        pytest.param("tool --token " + DQ + "ab cd1" + DQ + " run",
+                     "tool --token " + DQ + CA + DQ + " run", id="f5g"),
+        pytest.param("tool --password " + DQ + "it" + SQ + "s " + P + DQ + " run",
+                     "tool --password " + DQ + CA + DQ + " run", id="f5h"),
+        pytest.param("tool --password " + DQ + V, "tool --password " + DQ + CA, id="f5j"),
+        pytest.param("tool --password " + SQ + "a" + DQ + "b " + P + SQ + " run",
+                     "tool --password " + SQ + CA + SQ + " run", id="f5k"),
+    ]
+    rows["flag_quoted_spared"] = [
+        pytest.param("tool --token " + DQ + "ab c1" + DQ + " run", id="f6a"),
+        pytest.param("tool --password " + DQ + "$(pass show db/main)" + DQ + " --host db", id="f6b"),
+        pytest.param("tool --token " + DQ + "$TOKEN" + DQ + " run", id="f6c"),
+        pytest.param("tool --token " + DQ + "${API_TOKEN}" + DQ + " run", id="f6d"),
+        pytest.param("tool --token " + DQ + "<your token here>" + DQ + " run", id="f6e"),
+        pytest.param("tool --password " + DQ + DQ + " --verbose", id="f6f"),
+        pytest.param("set --password " + DQ + "changeme" + DQ + " in the config", id="f6g"),
+        pytest.param("tool --password " + DQ + CA + DQ + " run", id="f6h"),
+        pytest.param("tool --password " + DQ + "ab cd", id="f6i"),
+        pytest.param("tool --token " + BS + DQ + "ab c1" + BS + DQ + " run", id="f6j"),
+        pytest.param("tool --token " + DQ + TICK + "cat tok file" + TICK + DQ + " run", id="f6k"),
+        pytest.param("tool --token " + DQ + "--json --verbose" + DQ + " run", id="f6l"),
+    ]
+    # 6 characters is the floor for a value, 16 for a plain lowercase word, quoted
+    # or not. None = unchanged.
+    rows["flag_floors"] = [
+        pytest.param("tool --token " + S6 + " run", "tool --token " + CA + " run", id="f7a"),
+        pytest.param("tool --token " + S5 + " run", None, id="f7b"),
+        pytest.param("tool --token " + DQ + S6 + DQ + " run",
+                     "tool --token " + DQ + CA + DQ + " run", id="f7c"),
+        pytest.param("tool --token " + DQ + S5 + DQ + " run", None, id="f7d"),
+        pytest.param("tool --password " + L15 + " run", None, id="f7e"),
+        pytest.param("tool --password " + L16 + " run", "tool --password " + CA + " run", id="f7f"),
+        pytest.param("tool --password " + DQ + L15 + DQ + " run", None, id="c1"),
+        pytest.param("tool --password " + DQ + L16 + DQ + " run",
+                     "tool --password " + DQ + CA + DQ + " run", id="c2"),
+    ]
+    # LIMIT: a colon glued to the flag, and a value after a line continuation.
+    rows["flag_shape_limit"] = [
+        pytest.param("tool --token: " + V, id="f8a"),
+        pytest.param("mysql --password " + BS + NL + "  " + V, id="f8b"),
+    ]
+    rows["argv_flag"] = [
+        pytest.param(argv, argv[:2] + [CA], id=label) for label, argv in [
+            ("password", ["mysql", "--password", V]),
+            ("api-key", ["tool", "--api-key", W]),
+            ("token", ["tool", "--token", W]),
+            ("one-dash", ["tool", "-token", W]),
+            ("three-characters", ["tool", "--password", "abc"]),
+            ("lowercase-word", ["tool", "--password", "hunter"]),
+        ]
+    ]
+    rows["argv_one_string"] = [
+        pytest.param(["bash", "-lc", "tool --token " + W], ["bash", "-lc", "tool --token " + CA], id="bare"),
+        pytest.param(["bash", "-lc", "mysql --password " + DQ + P + " staple" + DQ + " -h db"],
+                     ["bash", "-lc", "mysql --password " + DQ + CA + DQ + " -h db"], id="quoted"),
+    ]
+    rows["argv_spared"] = [
+        pytest.param(["tool", "--token", "--json"], id="flag-then-flag"),
+        pytest.param(["tool", "--password", "$DB_PASS"], id="env"),
+        pytest.param(["tool", "--password"], id="no-value"),
+        pytest.param(["tool", "--token-file", "/home/u/.config/tool/token"], id="token-file"),
+        pytest.param(["tool", "--max-tokens", "4096"], id="max-tokens"),
+        pytest.param(["tool", "--token", "<your-token>"], id="placeholder"),
+        pytest.param(["tool", "--password", ""], id="empty"),
+        pytest.param(["tool", "--token", "/run/secrets/tok"], id="path"),
+    ]
+    rows["argv_pair"] = [
+        pytest.param(["--password", V], (["--password", CA], {"credential-assignment": 1}),
+                     id="flag-value-pair"),
+        pytest.param(["--token", "--json"], (["--token", "--json"], {}), id="flag-then-flag"),
+    ]
+    rows["list_bearer"] = [
+        pytest.param(["curl", "-H", "Authorization: Bearer", W], ["curl", "-H", "Authorization: Bearer", BT],
+                     id="in-a-header"),
+        pytest.param(["Bearer", W], ["Bearer", BT], id="alone"),
+    ]
+    rows["list_pair"] = [
+        pytest.param(["Authorization", W], ["Authorization", CF], id="authorization"),
+        pytest.param(["X-Api-Key", W], ["X-Api-Key", CF], id="x-api-key"),
+        pytest.param(["password", S8], ["password", CF], id="password"),
+        pytest.param([["X-Api-Key", W], ["Accept", "*/*"]], [["X-Api-Key", CF], ["Accept", "*/*"]],
+                     id="pairs-in-a-list"),
+    ]
+    rows["list_spared"] = [
+        pytest.param(["id", "token", "created_at"], id="three-names"),
+        pytest.param(["username", "password", "email_address"], id="three-columns"),
+        pytest.param(["password", "token"], id="two-names"),
+        pytest.param(["token", "$TOKEN"], id="env"),
+        pytest.param(["Bearer", "--json"], id="bearer-flag"),
+        pytest.param(["Bearer", "<token>"], id="bearer-placeholder"),
+        pytest.param(["Accept", "application/json"], id="accept"),
+        pytest.param(["Bearer"], id="bearer-alone"),
+        pytest.param(["the", "Bearer", "of", "bad", "news"], id="bearer-in-prose"),
+        pytest.param(["password", ""], id="empty"),
+    ]
+    # LIMIT: a header split over argv items.
+    rows["list_limit"] = [
+        pytest.param(["curl", "-H", "Authorization:", V], V, id="n4a"),
+        pytest.param(["curl", "-H", "Authorization: Basic", W], W, id="n4b"),
+        pytest.param(["-H", "X-Api-Key", W], W, id="n4c"),
+    ]
+    rows["header"] = [
+        pytest.param("curl -H 'Authorization: Basic " + W + "' https://x.test",
+         "curl -H 'Authorization: Basic " + CA + "' https://x.test", id="basic-in-curl"),
+        pytest.param("Authorization: Basic " + "dXNl" + "cjpw" + "YXNz", "Authorization: Basic " + CA,
+                     id="basic-short"),
+        pytest.param("Authorization: Token " + W, "Authorization: Token " + CA, id="token"),
+        pytest.param("Authorization: Digest " + W, "Authorization: Digest " + CA, id="digest"),
+        pytest.param("Authorization: " + W, "Authorization: " + CA, id="no-scheme"),
+        pytest.param("authorization: Basic " + W, "authorization: Basic " + CA, id="lowercase-name"),
+        pytest.param(A + V + " followed-by-text", A + CA + " followed-by-text", id="h1a"),
+        pytest.param(A + V + " https://x.test/v1", A + CA + " https://x.test/v1", id="h1b"),
+        pytest.param(A + V + " HTTP/1.1", A + CA + " HTTP/1.1", id="h1c"),
+        pytest.param("authorization: " + W + " X-Request-Id: 12345678",
+                     "authorization: " + CA + " X-Request-Id: 12345678", id="h1d"),
+        pytest.param("curl -H " + DQ + A + V + " extra-words" + DQ + " https://x.test",
+                     "curl -H " + DQ + A + CA + " extra-words" + DQ + " https://x.test", id="h1e"),
+        pytest.param(A + X16 + " followed-by-text", A + CA + " followed-by-text", id="h1f"),
+    ]
+    rows["header_old_kinds"] = [
+        pytest.param("Authorization: Bearer " + W, ("Authorization: Bearer " + BT, {"bearer-token": 1}),
+                     id="bearer"),
+        pytest.param(json.dumps({"Authorization": "Basic " + W}),
+         ('{"Authorization": "' + CF + '"}', {"credential-field": 1}), id="json-field"),
+    ]
+    rows["header_spared"] = [
+        pytest.param("Authorization: required for all endpoints", id="prose-required"),
+        pytest.param("Authorization: Bearer <token>", id="bearer-placeholder"),
+        pytest.param("Authorization: Bearer $TOKEN", id="bearer-env"),
+        pytest.param("Authorization: Basic auth is not supported here", id="prose-basic"),
+        pytest.param("Authorization: Negotiate", id="negotiate"),
+        pytest.param("Authorization: None", id="none"),
+        pytest.param("Authorization: Basic ${CREDS}", id="env-braces"),
+        pytest.param("Authorization: see the section on tokens below", id="prose-see"),
+        pytest.param("Authorization: Basic [REDACTED:credential-assignment]", id="already-redacted"),
+    ]
+    # None = unchanged.
+    rows["header_floors"] = [
+        pytest.param(A + "Basic " + S8, A + "Basic " + CA, id="h2a"),
+        pytest.param(A + "Basic " + S7, None, id="h2b"),
+        pytest.param(A + X16, A + CA, id="h2c"),
+        pytest.param(A + X15, None, id="h2d"),
+        pytest.param(A + "Basic authentication needed", None, id="h2e"),
+        pytest.param(A + "Basic " + L15, None, id="h2f"),
+        pytest.param(A + "Basic " + L16, A + "Basic " + CA, id="h2g"),
+        pytest.param(A + "Basic " + V + " and more text", A + "Basic " + CA + " and more text", id="h2h"),
+        pytest.param(A + A15 + " " + S8, A + A15 + " " + CA, id="h2i"),
+        # LIMIT: a raw token under 16 characters reads as a scheme word.
+        pytest.param(A + X15 + " followed-by-text", A + X15 + " " + CA, id="h2j"),
+        pytest.param(A + "SCRAM-SHA-256 " + W, A + "SCRAM-SHA-256 " + CA, id="h2k"),
+        pytest.param(A + V + " required", A + CA + " required", id="h2l"),
+    ]
+    rows["record"] = [
+        pytest.param({"name": "API_KEY", "value": W}, {"name": "API_KEY", "value": CF}, id="api-key"),
+        pytest.param([{"name": "password", "value": S8}], [{"name": "password", "value": CF}],
+                     id="password-in-a-list"),
+        pytest.param({"key": "token", "value": W}, {"key": "token", "value": CF}, id="key-for-name"),
+        pytest.param({"name": "Authorization", "value": "Basic " + W}, {"name": "Authorization", "value": CF},
+                     id="authorization"),
+        pytest.param({"name": "Cookie", "value": "sid=" + W}, {"name": "Cookie", "value": CF}, id="cookie"),
+        pytest.param({"Name": "DB_PASSWORD", "Value": S8}, {"Name": "DB_PASSWORD", "Value": CF},
+                     id="capitalised"),
+        pytest.param({"name": "X-Api-Key", "value": S8}, {"name": "X-Api-Key", "value": CF}, id="x-api-key"),
+    ]
+    rows["record_bearer"] = [pytest.param({"name": "Authorization", "value": "Bearer " + W}, W, id="bearer")]
+    rows["record_spared"] = [
+        pytest.param({"name": "username", "value": "alice-the-admin"}, id="username"),
+        pytest.param({"name": "API_KEY", "value": "$API_KEY"}, id="env"),
+        pytest.param({"name": "token", "type": "string"}, id="no-value"),
+        pytest.param({"name": "password", "value": ""}, id="empty"),
+        pytest.param({"name": "max_tokens", "value": 4096}, id="number"),
+        pytest.param({"name": "password", "description": "the database password"}, id="description"),
+        pytest.param({"name": "Accept", "value": "application/json"}, id="accept"),
+        pytest.param({"name": "token", "value": None}, id="null"),
+        pytest.param({"name": "TOKEN_FILE", "value": "/run/secrets/tok"}, id="token-file"),
+    ]
+    # LIMIT: a value that is itself a list or a dict.
+    rows["record_limit"] = [
+        pytest.param({"name": "API_KEY", "value": {"v": V}}, V, id="r4a"),
+        pytest.param({"name": "API_KEY", "value": [V]}, V, id="r4b"),
+    ]
+    rows["time_quoted"] = [
+        pytest.param(("tool --password " + DQ + "ab cd" + NL) * 20000, True, id="f9a"),
+        pytest.param(("tool --password " + DQ + "ab cd ") * 20000, False, id="f9b"),
+    ]
+    # text -> clean text, None = unchanged.
+    rows["text"] = [pytest.param(*pair, id=label) for label, pair in {
+        # p1: a flag, then a marker with a sign and a value: the result, no part of the value shown
+        "p1a": (F + K1 + NL + K2 + ": " + q(S8), F + CA + " " + q(OV)),
+        "p1b": (F + K1 + NL + K2 + "=" + q(S8, SQ), F + CA + q(OV, SQ)),
+        "p1c": (F + K1 + " " + K2 + "=" + S8, F + CA),
+        "p1d": (F + K1 + " " + K2 + " = " + q("two words"), F + G + " = " + q(OV)),
+        "p1e": (F + G + "=" + q(S8), F + CA + q(OV)),
+        "p1f": (F + G + "= " + S8 + " run", F + CA + " " + OV + " run"),
+        "p1g": (F + "abc" + G + "=" + q(S8), F + CA + q(OV)),
+        "p1h": (F + G + "=" + BS + q(S8 + BS), F + CA + BS + q(OV + BS)),
+        "p1i": (F + G + "=" + G + " run", F + CA + " run"),
+        "p1j": (F + OV + "=" + S8 + " run", F + CA + " run"),
+        "p1k": (F + q("a b " + G + ": " + S8 + " c") + " run", F + q(CA) + " run"),
+        "p1l": (F + SQ + "a b " + G + "=" + q("x y") + SQ, F + SQ + CA + SQ),
+        "p1m": (F + q("ab cd " + G + "=") + S8 + q(" z"), F + q(CA) + OV + q(" z")),
+        # p2: the word Bearer after a flag
+        "p2a": (AB + V, "tool --authorization " + CA + " " + BT),
+        "p2b": ("tool --auth-token Bearer " + V + " run", "tool --auth-token " + CA + " " + BT + " run"),
+        "p2c": ("tool --authorization " + q("Bearer " + V), "tool --authorization " + q(CA)),
+        "p2d": (AB + V[:20], "tool --authorization " + CA + " " + BT),
+        "p2e": (AB + V[:19], "tool --authorization " + CA + " " + V[:19]),           # LIMIT
+        "p2f": ("Bearer " + V + "PASSWORD=" + q(S8, SQ), "Bearer " + BT + q(CA, SQ)),
+        # p3: Authorization, not Bearer
+        "p3a": (A + "Basic " + K1 + NL + K2 + "=" + q(S8), A + "Basic " + CA + q(OV)),
+        "p3b": (A + "Basic " + G + "=" + q(S8), A + "Basic " + CA + q(OV)),
+        "p3c": (A + G + "=" + S8, A + CA),
+        "p3d": (A + "Basic " + V + G + "=" + q(S8), A + "Basic " + CA + q(OV)),
+        "p3e": (A + "Basic " + LONG + G + "=" + q(S8), A + "Basic " + CA + q(OV)),
+        "p3f": (A + LONG + G + "=" + q(S8), A + CA + q(OV)),
+        "p3g": (A + "Bearerx " + V, A + "Bearerx " + CA),
+        "p3h": (A + "Bearer-Token " + V, A + "Bearer-Token " + CA),
+        "p3i": ("Authorization : " + V, "Authorization : " + CA),
+        "p3j": (A + "Basic ab[1]cd[2]", A + "Basic " + CA),
+        "p3k": (A + "Bearer " + V[:19], None),                                       # LIMIT
+        "p3l": ("X-Authorization: " + V, None),                                       # LIMIT
+        "p3m": ("my_authorization: " + V, None),                                      # LIMIT
+        "p3n": (A + NL + V, None),
+        "p3o": (A + "a23456789012345 " + S8, A + "a23456789012345 " + CA),
+        "p3q": (A + "Basic --password " + S8, A + "Basic " + CA + " " + CA),
+        "p3p": (A + "a234567890123456 " + S8, A + CA + " " + S8),
+        # p4: what an older pattern hides whole stays hidden whole, whatever stands before it
+        "p4a": ("AUTH_TYPE=Bearer" + NL + "DB_PASSWORD=" + S8 + "!rest9", "AUTH_TYPE=Bearer" + NL + "DB_PASSWORD=" + CA),
+        "p4b": ("Bearer MY_SERVICE_AUTH_TOKEN=ab!cdefgh", "Bearer " + BT + CA),
+        "p4c": ("tool --token " + q("DB_PASSWORD") + ": " + q(S8), "tool --token " + q(CA) + ": " + q(CF)),
+        "p4d": ("tool --token postgres://app:" + S8[:5] + SQ + S8 + "@db", "tool --token " + CA),
+        "p4e": (F + "DB_PASSWORD=" + S8[:5] + TICK + S8, F + CA),
+        "p4f": (A + "Token " + V + ":PORT = 4096" + G + "=" + q(S8), A + "Token " + CA + " = " + OV + q(OV)),
+        "p4g": (F + V + " = 4096" + G + "=" + q(S8), F + CA + " = " + OV + q(OV)),
+        # p5: flag shapes
+        "p5a": ("tool --token" + NL + V, None),
+        "p5b": ("tool --token" + TAB + V, "tool --token" + TAB + CA),
+        "p5c": ("tool --password " + S8 + " --token " + V, "tool --password " + CA + " --token " + CA),
+        "p5d": ("x--password " + S8, None),
+        "p5e": ("tool --token -" + V, None),
+        "p5f": ("tool --token $(" + V + ")", None),
+        "p5g": ("tool --token " + q("--" + V), None),
+        "p5h": ("tool --token " + q(TICK + "x " + V + TICK), None),
+        "p5i": ("tool --token " + q("$(x " + V + ")"), None),
+        "p5j": ("tool --token " + DQ + "-" + V, None),
+        "p5k": ("tool --token " + DQ + "$(" + V, None),
+        "p5l": ("tool --password " + DQ + L15 + " x", None),
+        "p5m": ("tool --password " + DQ + L16 + " x", "tool --password " + DQ + CA + " x"),
+        "p5n": ("tool --password " + BS + DQ + L15 + BS + DQ, None),
+    }.items()]
+    # object -> clean object, None = unchanged.
+    rows["obj"] = [pytest.param(*pair, id=label) for label, pair in {
+        "o1": (["--authorization", "Bearer", V], ["--authorization", CA, BT]),
+        "o2": (["--authorization", "Bearer " + V], ["--authorization", CA]),
+        "o3": (["--token", "$(cat x)"], ["--token", CA]),
+        "o4": (["-H", "Authorization: Bearer ", V], ["-H", "Authorization: Bearer ", BT]),
+        "o5": (["Bearer", V[:20]], ["Bearer", BT]),
+        "o6": (["Bearer", V[:19]], None),
+        "o7": (["xbearer", V], None), "o8": (["x-bearer", V], None),
+        "o9": (["Bearer", V + "!"], None),
+        "o10": (["--password", 7], None), "o11": ([7, V], None), "o12": (["token", V, "x"], None),
+        "o13": (["--token-file", S8], None), "o14": (["token", " "], None),
+        "o15": (["password", G + "=" + S8], ["password", CF]),
+        "o16": (["--password", G + "=" + S8], ["--password", CA]),
+        "o17": (["x--password", S8, "x"], None),
+        "o18": (["--password", S8, S8], ["--password", CA, S8]),
+        "o21": (["--client-key", PEM + NL + "more"], ["--client-key", CA]),
+        "o22": (["password", "ghp_" + V + W[:12] + ".token"], ["password", CF]),
+        "o23": ([PEM + "Bearer", V], [PKM + "Bearer", BT]),
+        "o19": (["--password", "--" + V], None),
+        "o20": (["token", 7], None),
+        "r1": ({"name": "API_KEY", "value": V, "Value": W}, {"name": "API_KEY", "value": CF, "Value": CF}),
+        "r2": ({"KEY": "token", "VALUE": V}, {"KEY": "token", "VALUE": CF}),
+        "r3": ({"name": "x", "key": "token", "value": V}, {"name": "x", "key": "token", "value": CF}),
+        "r4": ({"value": V, "name": "token"}, {"value": CF, "name": "token"}),
+        "r5": ({"key": "token", "value": 7}, {"key": "token", "value": CF}),
+        "r6": ({"name": "token", "value": True}, None),
+        "r7": ({"name": ["token"], "value": V}, None),
+        "r8": ({"label": "token", "value": V}, None),
+        "r9": ({"name": "token", "values": V}, None),
+        "r10": ({"name": "token name", "value": V}, None),
+    }.items()]
+    n = 16000
+    rows["time"] = [pytest.param(text, id=label) for label, text in {
+        "t1": "authorization:" * n + X + "=v", "t2": ("authorization:" + X + "=v") * n,
+        "t3": "authorization:x," * (n * 3) + X + "=v",
+        "t8": ("Authorization: Basic " + V + X + "=" + q("v") + " ") * (n // 2),
+        "t4": "--password " * n,
+        "t5": "--password-" * n + " x",
+        "t6": ("--password " + DQ + "a b ") * n,
+        "t7": "".join("--password %s%d " % (V, i) for i in range(n)),
+        "t12": "authorization: " * n, "t13": "Authorization:" + " a" * (n * 4), "t14": "-" * (n * 6),
+        "t9": ("--password " + X + "=v ") * n, "t10": ("--password " + DQ + "a b " + X + ": c ") * n,
+        "t11": "--password " + X + " " * (n * 10) + "=v",
+    }.items()]
+    return rows
+
+
+_FV_ROWS = _FV_build_rows()
+
+
+def _FV_rows(*groups):
+    return [row for group in groups for row in _FV_ROWS[group]]
+
+
+def _FV_copy(obj):
+    return json.loads(json.dumps(obj))
+
+
+@pytest.mark.parametrize("text,clean", _FV_rows("flag", "flag_shapes", "flag_quoted"))
+def test_fv_flag_value_is_redacted(text, clean):
+    assert redact_text(text) == (clean, _FV_CA1)
+
+
+@pytest.mark.parametrize("text", _FV_rows("flag_spared", "flag_quoted_spared"))
+def test_fv_flag_without_a_secret_value_is_unchanged(text):
+    assert redact_text(text) == (text, {})
+
+
+@pytest.mark.parametrize("text", _FV_rows("flag_limit"))
+def test_fv_limit_short_flag_or_lowercase_word_survives(text):
+    assert redact_text(text) == (text, {})
+
+
+@pytest.mark.parametrize("text", _FV_rows("flag_shape_limit"))
+def test_fv_limit_colon_or_line_break_after_a_flag(text):
+    assert _FV_V in redact_text(text)[0]
+
+
+@pytest.mark.parametrize("text,clean", _FV_rows("flag_floors", "header_floors"))
+def test_fv_length_floors(text, clean):
+    assert redact_text(text) == ((text, {}) if clean is None else (clean, _FV_CA1))
+
+
+@pytest.mark.parametrize("wrap", [False, True], ids=["bare", "in-a-dict"])
+@pytest.mark.parametrize("argv,clean", _FV_rows("argv_flag"))
+def test_fv_argv_flag_then_value_is_redacted(argv, clean, wrap):
+    obj, want = ({"cmd": argv}, {"cmd": clean}) if wrap else (argv, clean)
+    assert redact_obj(_FV_copy(obj)) == (want, _FV_CA1)
+
+
+@pytest.mark.parametrize("argv,clean", _FV_rows("argv_one_string"))
+def test_fv_flag_inside_one_argv_string_is_redacted(argv, clean):
+    assert redact_obj(_FV_copy(argv)) == (clean, _FV_CA1)
+
+
+@pytest.mark.parametrize("argv,want", _FV_rows("argv_pair"))
+def test_fv_flag_rule_beats_the_pair_rule(argv, want):
+    """A two-string list whose first string is a flag: the flag rule alone decides."""
+    assert redact_obj(_FV_copy(argv)) == want
+
+
+@pytest.mark.parametrize("obj,clean", _FV_rows("list_bearer"))
+def test_fv_bearer_in_the_string_before(obj, clean):
+    assert redact_obj(_FV_copy(obj)) == (clean, {"bearer-token": 1})
+
+
+@pytest.mark.parametrize("obj,clean", _FV_rows("list_pair", "record"))
+def test_fv_name_then_value_is_redacted(obj, clean):
+    """A list of exactly two strings, or a name/value record."""
+    assert redact_obj(_FV_copy(obj)) == (clean, {"credential-field": 1})
+
+
+@pytest.mark.parametrize("obj", _FV_rows("argv_spared", "list_spared", "record_spared"))
+def test_fv_object_without_a_secret_is_unchanged(obj):
+    assert redact_obj(_FV_copy(obj)) == (obj, {})
+
+
+@pytest.mark.parametrize("obj,planted", _FV_rows("list_limit", "record_limit"))
+def test_fv_limit_split_header_or_nested_value(obj, planted):
+    assert planted in json.dumps(redact_obj(_FV_copy(obj))[0])
+
+
+@pytest.mark.parametrize("obj,secret", _FV_rows("record_bearer"))
+def test_fv_record_with_a_bearer_value_is_redacted(obj, secret):
+    """Which kind it goes as is not pinned."""
+    clean, counts = redact_obj(_FV_copy(obj))
+    assert secret not in json.dumps(clean)
+    assert sum(counts.values()) == 1
+
+
+@pytest.mark.parametrize("text,clean", _FV_rows("header"))
+def test_fv_authorization_not_bearer_is_redacted(text, clean):
+    assert redact_text(text) == (clean, _FV_CA1)
+
+
+@pytest.mark.parametrize("text,want", _FV_rows("header_old_kinds"))
+def test_fv_bearer_and_json_field_keep_their_kind(text, want):
+    assert redact_text(text) == want
+
+
+@pytest.mark.parametrize("text", _FV_rows("header_spared"))
+def test_fv_authorization_without_a_secret_is_unchanged(text):
+    assert redact_text(text) == (text, {})
+
+
+@pytest.mark.parametrize("text,clean", _FV_rows("text"))
+def test_fv_text_and_second_call(text, clean):
+    out, counts = redact_text(text)
+    assert out == (text if clean is None else clean)
+    assert (counts == {}) == (clean is None)
+    assert redact_text(out) == (out, {})
+
+
+def test_fv_text_blocks_stand_alone():
+    """All text rows in one text, a line with a dot between them, come out as they
+    do one by one."""
+    dot, pairs = "\n.\n", [row.values for row in _FV_ROWS["text"]]
+    assert redact_text(dot.join(text for text, _ in pairs))[0] == dot.join(
+        text if clean is None else clean for text, clean in pairs)
+
+
+@pytest.mark.parametrize("obj,clean", _FV_rows("obj"))
+def test_fv_object_and_second_call(obj, clean):
+    out, counts = redact_obj(_FV_copy(obj))
+    assert out == (obj if clean is None else clean)
+    assert (counts == {}) == (clean is None)
+    assert redact_obj(_FV_copy(out)) == (out, {})
+
+
+def test_fv_record_with_a_number_as_key():
+    obj = {1: "token", "value": _FV_V}
+    assert redact_obj(dict(obj)) == (obj, {})
+
+
+@pytest.mark.parametrize("text,same", _FV_rows("time_quoted"))
+def test_fv_time_quoted_scan(text, same):
+    import time
+    t0 = time.monotonic()
+    out = redact_text(text)
+    assert time.monotonic() - t0 < 5.0
+    if same:
+        assert out == (text, {})
+
+
+@pytest.mark.parametrize("text", _FV_rows("time"))
+def test_fv_time(text):
+    import time
+    t0 = time.monotonic()
+    redact_text(text)
+    assert time.monotonic() - t0 < 5.0
