@@ -2,8 +2,34 @@
 
 ## Unreleased
 
+## v4.29.3 — the redactor hides a value left behind a name it took; MCP bridge 2.44.0 says when the checkout is not the deployed commit; the transcript shipper stops at a dead link (2026-12-25)
+
+This release tags the 3 entries in this section (1 Added, 1 Changed,
+1 Fixed), everything on `master` since v4.29.2 as of this release. The
+changes made for the release itself are the version numbers. The MCP
+bridge is 2.44.0 (the Added entry). The Claude Desktop bundle
+(`mnemo-cortex.mcpb`) is unchanged and still holds bridge 2.43.1.
+
+**Upgrading?** Update the server and restart it. At that start every
+archived transcript is redacted again under the new rule, in the
+background while the server is already answering (the Fixed entry says
+what is skipped). Only archived transcripts are redacted again: a
+memory or a fact saved before this release keeps the text it was saved
+with. A secret that was readable before should be changed at its
+source; hiding it now does not undo that. The bridge is loaded when the
+MCP client starts, so restart the client to get 2.44.0.
+
+### Added
+
 - MCP bridge 2.44.0: an optional deployed-head check. With a record of the deployed commit (`MNEMO_DEPLOYED_HEAD_FILE`, else `~/.config/agentb-server/deployed-head`), the bridge compares it with the checkout it runs from once per start and says so on stderr and at the top of `agent_startup` when they differ or the checkout has tracked changes. It never refuses to start; with no record it is off and silent.
-- Redactor: a value left behind its taken name is now hidden. When a vendor key, a key fragment or a URL password ended right before a `NAME=value` (a key on one line and `DB_PASSWORD=...` on the next, a key used as the name in `key=value`, a key inside a connection URL), a pattern took the NAME as part of the secret and the value stayed readable right after the marker. `redact_text` now runs its patterns until a pass changes nothing, then hides a value that sits right after a marker and `=` or `:` (new kind `orphan-value`), and repeats both until the text is settled, so a second call finds nothing new. Text that is still changing after 8 changing passes of either step fails closed: the whole text becomes `[REDACTED:unsettled]`, counted as `unsettled: 1`, and a caller that passes many lines gets that one marker for all of them. The counts are replacements made over all passes, so one secret can count more than once. `REDACTION_VERSION` 7 → 8: archived transcripts are run through the new rule again at the next server start. Known limits, unchanged by this fix and pinned by tests: a quoted value is cut at a backslash; a value behind a redacted JSON key; `marker => value`; a quoted YAML name under a credential name; the tail of a second line-wrapped token behind a wrapped key. Measured on 62 MB of real session files (14 files, 19,797 stored lines): 1.01 times the old time, 5 values hidden that the old rule showed, nothing capped.
+
+### Changed
+
+- `tools/transcript-ship.py`: a run now stops at the first transport error (a timeout included) instead of trying every remaining file against a dead link. That file counts as failed, a `STOP` line names it and how many files were left, the summary still prints and unsent files keep their state. New `--connect-timeout` (default 10 seconds); `--timeout` is now the wait for the answer and its default went from 300 to 120 seconds. HTTP-level failures (a non-200 answer, a 409, a paused server) still go on to the next file. Exit codes are unchanged.
+
+### Fixed
+
+- Redactor: a value left behind its taken name is now hidden. When a vendor key, a key fragment or a URL password ended right before a `NAME=value` (a key on one line and `DB_PASSWORD=...` on the next, a key used as the name in `key=value`, a key inside a connection URL), a pattern took the NAME as part of the secret and the value stayed readable right after the marker. `redact_text` now runs its patterns until a pass changes nothing, then hides a value that sits right after a marker and `=` or `:` (new kind `orphan-value`; left alone: an absolute file path, a `<placeholder>`, an environment reference such as `$NAME`, a run of eight or more `x` or four or more `*`, a value that is already a marker, and a value behind an `orphan-value` marker itself), and repeats both until the text is settled, so a second call finds nothing new. Text that is still changing after 8 changing passes of either step fails closed: the whole text becomes `[REDACTED:unsettled]`, counted as `unsettled: 1`, and a caller that passes many lines gets that one marker for all of them. The counts are replacements made over all passes, so one secret can count more than once. `REDACTION_VERSION` 7 → 8: archived transcripts are run through the new rule again at the next server start (skipped: the archive of an agent configured read-only, and a stored file that cannot be read). Known limits, unchanged by this fix and pinned by tests: a quoted value is cut at a backslash; a value behind a redacted JSON key; `marker => value`; a quoted YAML name under a credential name; the tail of a second line-wrapped token behind a wrapped key.
 
 ## v4.29.2 — a Cortex Stick sync no longer deletes what it could not read; Windows file-lock fixes; the transcript shipper skips bookkeeping-only changes (2026-12-10)
 
