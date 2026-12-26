@@ -300,7 +300,7 @@ def _redact_split_keys(text: str, found: dict[str, int], places: list) -> str:
 
 # ── The rest of a wrapped key, by PLACE ──
 # The split-key scan resumes after its whole loose match, so a wrapped key
-# that starts inside that match is never offered as one: a strict pattern may
+# that starts inside that match may never be offered: a strict pattern may
 # then take its first half and leave the second. So redact_text notes the
 # places of every such key's runs in the text it is given, carries the places
 # through each replacement, and hides what still stands there once the
