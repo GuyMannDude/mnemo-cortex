@@ -392,8 +392,8 @@ _ORPHAN_PATTERNS = [("orphan-value", re.compile(
     r"(?P<val>(?(q)(?:(?!(?P=q))[^\r\n\\])+|[^\s\"'\\]+))"))]
 
 # A value known only by the words before it. NOT in SECRET_PATTERNS: these run
-# on text that everything above has finished with (see redact_text), so they
-# can only hide more. Run earlier, they would cut into a value that
+# on text that everything above has finished with (see _redact_base), so
+# they can only hide more. Run earlier, they would cut into a value that
 # another pattern hides whole, and leave the rest of it shown.
 _CONTEXT_PATTERNS = [
     # A flag, blanks, then its value (--password X, as a command line prints
@@ -462,28 +462,36 @@ def _apply_patterns(text: str, found: dict[str, int], patterns, places: list) ->
 
 # ── Key tails: the END line of a private key with no BEGIN line before it ──
 # (a key whose head was clipped away, or a key split across two strings).
-# Run last, on text that _CONTEXT_PATTERNS too have finished with, so it can
-# only hide more. From each END line the walk goes BACK over runs of base64
-# characters and over markers that stand among them, with gaps between:
-# whitespace, JSON-escaped newlines (\n, \r, escaped once or more), a >, | or
-# - that starts its line, or nothing. A run is key body when it is 16 or more
-# characters, or touches a marker, or when a gap, the start of the text or the
-# previous END line sits right before it and it holds a digit, +, / or =, or a
-# capital after its first letter (a short final line). The run right before
-# the END line needs none of that when a run of 16 or more stands above it.
+# Run last, on text that everything above has finished with (_redact_base), so
+# it can only hide more; redact_obj reads its neighbours before this step too.
+# From each END line the walk goes BACK over runs of base64 characters and over
+# markers that stand among them, with gaps between:
+# whitespace, JSON-escaped newlines and tabs (\n, \r, \t, escaped once or
+# more), nothing, or one of > | - : and the arrow U+2192 when it starts its
+# line or follows a line number of up to 7 digits that does (grep -n, grep -C,
+# file viewers); the number itself is a short run. A run is key body when it
+# is 16 or more characters, or touches a marker, or when a gap, the start of
+# the text or the previous END line sits right before it and it holds a digit,
+# +, / or =, or a capital after its first letter (a short final line). The run
+# right before the END line needs none of that when a run of 16 or more stands
+# above it.
 # The walk stops at anything else, at the previous END line, or after
 # _KEY_TAIL_MAX characters (a run that reaches that limit stays whole). Only
 # the look-aheads read a character again, so the time is linear. The text is
 # read reversed, one match per step: there an escaped newline is n and then
-# backslashes. Body, markers and END line become one marker. With no body run
-# but only markers, or nothing, before it, an END line stays as it is.
+# backslashes, and what starts a line stands before a newline. Body, markers
+# and END line become one marker. With no body run but only markers, or
+# nothing, before it, an END line stays as it is.
 # Known limits: body lines with no END line after them stay (any base64 looks
 # like that), and so do lines that carry anything else beside the body: a # or
-# *, quotes, a line number with a : or an arrow, an escaped tab (\t).
+# *, quotes, a second >, a file name before the line number, colour codes, a
+# slash written as \/ (some JSON writers).
 _KEY_END_RE = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
-_TAIL_GAP_REV_RE = re.compile(r"(?:\s|[nr]\\+|[->|](?=[ \t]*(?:[\r\n]|[nr]\\|\Z)))*")
-_TAIL_RUN_REV_RE = re.compile(r"(?:(?![nr]\\)[A-Za-z0-9+/=])+")
-_TAIL_LONG_REV_RE = re.compile(r"(?:(?![nr]\\)[A-Za-z0-9+/=]){16}")
+_TAIL_GAP_REV_RE = re.compile(
+    r"(?:\s|[nrt]\\+"
+    r"|[-:>|\u2192](?=[0-9]{0,7}(?:[ \t]|t\\+)*(?:[\r\n]|[nr]\\|\Z)))*")
+_TAIL_RUN_REV_RE = re.compile(r"(?:(?![nrt]\\)[A-Za-z0-9+/=])+")
+_TAIL_LONG_REV_RE = re.compile(r"(?:(?![nrt]\\)[A-Za-z0-9+/=]){16}")
 _TAIL_MARK_REV_RE = re.compile(r"\][\w-]{1,40}:DETCADER\[")
 _TAIL_SHORT_RE = re.compile(r"[0-9+/=]|.[A-Z]")
 _KEY_TAIL_MAX = 32768
@@ -533,14 +541,13 @@ def _redact_key_tails(text: str, found: dict[str, int]) -> str:
     return "".join(out)
 
 
-def redact_text(text: str) -> tuple[str, dict[str, int]]:
-    """Redact secrets in `text`. Returns (clean_text, {kind: count}).
+def _redact_base(text: str) -> tuple[str, dict[str, int]]:
+    """Everything but the key tail step. Returns (clean_text, {kind: count}).
 
     _settle runs the patterns until nothing changes. Then what still stands of
     a wrapped key noted in the input (carried by place), or found in the
-    settled text, is hidden. When none is left, _CONTEXT_PATTERNS run once,
-    and when they change nothing, _redact_key_tails.
-    Each time one of the three changed something, all of it runs again: at
+    settled text, is hidden. When none is left, _CONTEXT_PATTERNS run once.
+    Each time either of the two changed something, all of it runs again: at
     most _MAX_RUNS times, then the cap of _settle.
 
     A second call on a result returns that result and an empty dict: the
@@ -564,9 +571,28 @@ def redact_text(text: str) -> tuple[str, dict[str, int]]:
         else:
             text = _apply_patterns(text, found, _CONTEXT_PATTERNS, places)
             if text == settled:
-                text = _redact_key_tails(text, found)
-            if text == settled:
                 return text, found
+    found["unsettled"] = 1
+    return REPLACEMENT_FMT.format(kind="unsettled"), found
+
+
+def redact_text(text: str) -> tuple[str, dict[str, int]]:
+    """Redact secrets in `text`. Returns (clean_text, {kind: count}).
+
+    _redact_base to its end, then the key tail step on its result. A new
+    marker can open the way for a pattern, so after each change _redact_base
+    runs again: at most _MAX_RUNS changes, then the whole text becomes
+    [REDACTED:unsettled]. A second call on a result returns that result and
+    an empty dict.
+    """
+    text, found = _redact_base(text)
+    for _ in range(_MAX_RUNS + 1):
+        tailed = _redact_key_tails(text, found)
+        if tailed == text:
+            return text, found
+        text, more = _redact_base(tailed)
+        for kind, n in more.items():
+            found[kind] = found.get(kind, 0) + n
     found["unsettled"] = 1
     return REPLACEMENT_FMT.format(kind="unsettled"), found
 
@@ -617,6 +643,13 @@ def _settle(text: str, found: dict[str, int], places: list) -> str:
     return REPLACEMENT_FMT.format(kind="unsettled")
 
 
+def _is_spared(value: str) -> bool:
+    """The allowlist, for a whole string. <...> with a marker in it held a
+    secret, so it is no <placeholder>."""
+    return bool(_GENERIC_VALUE_ALLOWLIST.match(value)
+                and not (value.startswith("<") and "[REDACTED:" in value))
+
+
 def _is_credential_value(value) -> bool:
     """A leaf worth redacting under a credential-named key: a non-empty
     string that is not a placeholder/path/already-redacted, or a number."""
@@ -625,16 +658,18 @@ def _is_credential_value(value) -> bool:
     if isinstance(value, (int, float)):
         return True
     return (isinstance(value, str) and bool(value.strip())
-            and not _GENERIC_VALUE_ALLOWLIST.match(value))
+            and not _is_spared(value))
 
 
-# Lists whose context sits in the NEIGHBOURING string (redact_obj). Read on the
-# strings as redact_text returns them, so these too can only hide more, and a
-# second call reads what the first one read:
+# Lists whose context sits in the NEIGHBOURING string (redact_obj). Redacting
+# can take away the very word that gives the next string away (a Bearer right
+# after a key), so a pair is read three ways, and hidden when one of them says
+# so: both strings before the key tail step, both as redact_text returns them
+# (what a second call reads), and the first string as given:
 #  - an argv flag (_FLAG_RE, the whole element) then its value: the value
 #    goes whatever its length, unless it is empty, starts with a dash, or
-#    the allowlist spares it. A flag decides its pair alone: the pair rule
-#    below does not look at it (['--token', '--json'] stays);
+#    the allowlist spares it (<...> with a marker in it is not spared). A flag
+#    decides its pair alone: the pair rule below does not look at it (['--token', '--json'] stays);
 #  - an element ending in the word Bearer, then a bearer-shaped value;
 #  - a list of exactly two strings, a credential name then a credential
 #    value that is not itself a credential name (['X-Api-Key', '...']).
@@ -642,18 +677,16 @@ _BEARER_BEFORE_RE = re.compile(r"(?i)(?<![\w-])bearer\s*$")
 _BEARER_VALUE_RE = re.compile(r"[A-Za-z0-9_\-./+=]{20,}")
 
 
-def _neighbour_kind(node: list, i: int) -> str | None:
-    """The kind node[i] is redacted as, given the string before it, or None."""
-    prev, item = node[i - 1], node[i]
-    if not (isinstance(prev, str) and isinstance(item, str)):
-        return None
+def _neighbour_kind(prev: str, item: str, pair: bool) -> str | None:
+    """The kind item is redacted as, given the string before it, or None.
+    pair: the two are the whole list."""
     if _FLAG_RE.fullmatch(prev):
-        if item and not item.startswith("-") and not _GENERIC_VALUE_ALLOWLIST.match(item):
+        if item and not item.startswith("-") and not _is_spared(item):
             return "credential-assignment"
         return None
     if _BEARER_BEFORE_RE.search(prev) and _BEARER_VALUE_RE.fullmatch(item):
         return "bearer-token"
-    if (len(node) == 2 and _CREDENTIAL_KEY_RE.fullmatch(prev)
+    if (pair and _CREDENTIAL_KEY_RE.fullmatch(prev)
             and _is_credential_value(item) and not _CREDENTIAL_KEY_RE.fullmatch(item)):
         return "credential-field"
     return None
@@ -679,19 +712,42 @@ def redact_obj(obj):
         for k, v in counts.items():
             totals[k] = totals.get(k, 0) + v
 
+    def _credential_leaf(value):
+        # Under a credential name. A value the allowlist spares is walked, and
+        # goes after all when the walk hid a part of it.
+        clean = value if _is_credential_value(value) else _walk(value)
+        if _is_credential_value(clean):
+            totals["credential-field"] = totals.get("credential-field", 0) + 1
+            return REPLACEMENT_FMT.format(kind="credential-field")
+        return clean
+
     def _walk(node):
         if isinstance(node, str):
             clean, counts = redact_text(node)
             _merge(counts)
             return clean
         if isinstance(node, list):
-            walked = [_walk(item) for item in node]
-            clean = list(walked)
-            for i in range(1, len(walked)):
-                kind = _neighbour_kind(walked, i)
+            clean = []
+            before = None      # the string before, in its three forms
+            for item in node:
+                if not isinstance(item, str):
+                    before = None
+                    clean.append(_walk(item))
+                    continue
+                full = _walk(item)
+                # Only a string with a key's END line can differ in between.
+                base = _redact_base(item)[0] if _KEY_END_RE.search(item) else full
+                kind = None
+                if before:
+                    pair = len(node) == 2
+                    kind = (_neighbour_kind(before[1], base, pair)
+                            or _neighbour_kind(before[2], full, pair)
+                            or _neighbour_kind(before[0], full, pair))
+                before = (item, base, full)
                 if kind:
-                    totals[kind] = totals.get(kind, 0) + 1
-                    clean[i] = REPLACEMENT_FMT.format(kind=kind)
+                    _merge({kind: 1})
+                    full = REPLACEMENT_FMT.format(kind=kind)
+                clean.append(full)
             return clean
         if isinstance(node, dict):
             # v4.25.1: KEYS too. A secret used as a dict key (a tool_use
@@ -714,23 +770,14 @@ def redact_obj(obj):
                         and isinstance(value, list)):
                     # v4.26.1: a list under a credential name (Node gives
                     # set-cookie as an array) -- each scalar element goes.
-                    clean = []
-                    for item in value:
-                        if _is_credential_value(item):
-                            totals["credential-field"] = totals.get("credential-field", 0) + 1
-                            clean.append(REPLACEMENT_FMT.format(kind="credential-field"))
-                        else:
-                            clean.append(_walk(item))
-                    out[new_key] = clean
+                    out[new_key] = [_credential_leaf(item) for item in value]
                     continue
                 if (isinstance(key, str)
                         and (_CREDENTIAL_KEY_RE.fullmatch(key)
-                             or record and key.lower() == "value")
-                        and _is_credential_value(value)):
+                             or record and key.lower() == "value")):
                     # v4.25.3 (inspection #1): the key names a credential,
                     # so the value goes whatever its shape.
-                    totals["credential-field"] = totals.get("credential-field", 0) + 1
-                    out[new_key] = REPLACEMENT_FMT.format(kind="credential-field")
+                    out[new_key] = _credential_leaf(value)
                     continue
                 out[new_key] = _walk(value)
             return out

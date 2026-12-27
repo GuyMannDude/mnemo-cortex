@@ -1792,3 +1792,77 @@ def test_kt_time_is_linear():
               lambda n: ("Qq" + " " * 500) * (n // 502) + KT_E, lambda n: ("-" + " " * 50) * (n // 51) + KT_E, lambda n: "\\" * n + KT_E):
         a = time.process_time(); redact_text(f(20000)); b = time.process_time(); redact_text(f(160000)); c = time.process_time()
         assert c - b < 25 * (b - a) + 0.3
+def _num(sep, pad=""): return "\n".join(f"{pad}{i}{sep}{x}" for i, x in enumerate(KT + [KT_E], 9))
+def _js(t): return json.dumps(t, ensure_ascii=False)
+@pytest.mark.parametrize("name,text,want", [
+    ("number_arrow", _num("\u2192", "  "), "  " + KT_M), ("grep_n", _num(":"), KT_M), ("grep_c", _num("-"), KT_M),
+    ("number_colon_blank", _num(": "), KT_M), ("grep_n_crlf", _num(":").replace("\n", "\r\n"), KT_M),
+    ("number_7_digits", f"1234567:{KT[0]}\n1234568:{KT_E}", KT_M),
+    ("number_tab_json", _js(_num("\t")), f'"9\\t{KT_M}"'), ("number_tab_json_2", _js(_js(_num("\t", "  "))), f'"\\"  {KT_M}\\""'),
+    ("number_arrow_json", _js(_num("\u2192")), f'"9\u2192{KT_M}"'), ("grep_n_json", _js(_num(":")), f'"9:{KT_M}"'),
+    ("grep_c_json_2", _js(_js(_num("-"))), f'"\\"9-{KT_M}\\""'),
+    ("tab_indent_json", _js(_j("\n", "\t")), f'"\\t{KT_M}"'), ("tab_quoted_json", _js(_j("\n", "\t> ")), f'"\\t> {KT_M}"'),
+    ("tab_quoted_json_2", _js(_js(_j("\n", "\t> "))), f'"\\"\\\\t> {KT_M}\\""'),
+    ("short_right_after_an_end_line", KT_E + "ab9\n" + KT_E, KT_E + KT_M),
+    ("name_before_number", "a 12:" + KT[0] + "\n" + KT_E, "a 12:" + KT_M),
+    # stay as they are
+    ("number_8_digits", f"12345678:{KT_E}", None), ("step_colon", "Step 12:\n" + KT_E, None),
+    ("file_name_number", "f.py:12:" + KT_E, None), ("clock", "at 10:30-" + KT_E, None),
+    ("run_15_after_json_newline", "ab \\n" + "c" * 15 + "\\nqq\\n" + KT_E, None),
+    ("tab_word_json", "\\tab words\\n" + KT_E, None),
+])
+def test_kt_line_prefixes(name, text, want):
+    want = text if want is None else want
+    assert redact_text(text)[0] == want
+    assert redact_text(want) == (want, {})
+_KT_HELD = f"<hunter2 pw\n{KT[0]}\n> {KT[1]}\n{KT_E}>"
+_KT_A, _KT_F = "[REDACTED:credential-assignment]", "[REDACTED:credential-field]"
+@pytest.mark.parametrize("obj,want", [
+    (["--token", _KT_HELD], ["--token", _KT_A]), (["X-Api-Key", _KT_HELD], ["X-Api-Key", _KT_F]),
+    (["go", "--token", _KT_HELD, "x"], ["go", "--token", _KT_A, "x"]),
+    ({"password": _KT_HELD}, {"password": _KT_F}), ({"password": [_KT_HELD, "<your password>"]}, {"password": [_KT_F, "<your password>"]}),
+    ({"name": "API_KEY", "value": _KT_HELD}, {"name": "API_KEY", "value": _KT_F}),
+    # spared as given, no longer a placeholder once a part of it is hidden
+    ({"password": f"<hunter2 pw\n{KT[0]}\n{KT_E}>"}, {"password": _KT_F}),
+    (["--token", f"<hunter2 pw\n{KT[0]}\n{KT_E}>"], ["--token", _KT_A]),
+    ({"password": "<hunter2 pw [REDACTED:github]>"}, {"password": _KT_F}),
+    # stay as they are
+    (["--token", "<your token>"], None), ({"password": "<your password>"}, None), ({"password": "$DB_PASS"}, None),
+    (["--token", "[REDACTED:github]"], None), ({"password": "[REDACTED:github]"}, None), ({"password": ""}, None),
+    ({"password": {"note": "<a b>"}}, None), ({"note": "<hunter2 pw [REDACTED:github]>"}, None), ({"password": None}, None),
+])
+def test_kt_placeholder_that_held_a_secret(obj, want):
+    want = obj if want is None else want
+    assert redact_obj(obj)[0] == want
+    assert redact_obj(want) == (want, {})
+def test_kt_credential_field_counts():
+    assert redact_obj({"password": ["<your password>", "abc", 7]})[1] == {"credential-field": 2}
+    assert redact_obj({"password": f"{KT[0]}\n{KT_E}"}) == ({"password": _KT_F}, {"credential-field": 1})
+    assert redact_obj({"password": f"<a\n{KT[0]}\n{KT_E}>"})[1] == {"private-key": 1, "credential-field": 1}
+_KT_V = "abcdefghijklmnopqrstuvwxyz"
+_KT_BEARER = "[REDACTED:bearer-token]"
+@pytest.mark.parametrize("prev,clean", [
+    (f"{KT[0]}\n{KT_E}: Bearer", KT_M + ": [REDACTED:orphan-value]"), (f"{KT[0]}\n{KT_E}=Bearer", KT_M + "=[REDACTED:orphan-value]"),
+    (f"{KT[0]}\n{KT_E} Bearer", KT_M + " Bearer"),
+    # only after the tail step does the word stand alone
+    (f"{KT[0]}\n{KT_E}Bearer", KT_M + "Bearer"),
+    # only before the tail step does the word stand alone
+    (f"{KT[0]}\n{KT_E}:x-----BEGIN " + f"PRIVATE KEY-----\n{KT[1]}\n-----END " + "PRIVATE KEY-----Bearer", KT_M + ":[REDACTED:orphan-value]"),
+    # a whole key: the word is gone before the tail step, it stands in the string as given
+    ("-----BEGIN " + f"OPENSSH PRIVATE KEY-----\n{KT[0]}\n{KT_E}: Bearer", KT_M + ": [REDACTED:orphan-value]"),
+])
+def test_kt_bearer_before_the_value_is_read_before_the_tail_step(prev, clean):
+    for obj, want in (([prev, _KT_V], [clean, _KT_BEARER]), (["x", prev, _KT_V, _KT_V], ["x", clean, _KT_BEARER, _KT_V])):
+        assert redact_obj(obj)[0] == want
+        assert redact_obj(want) == (want, {})
+    assert redact_obj([prev, 7, _KT_V])[0] == [clean, 7, _KT_V]
+def test_kt_each_change_opens_one_more_and_the_cap():
+    row = lambda n: KT[0] + "\n" + (KT_E + "abcd") * n + KT_E
+    assert redact_text(row(7)) == (KT_M, {"private-key": 8})
+    assert redact_text(row(8)) == ("[REDACTED:unsettled]", {"private-key": 9, "unsettled": 1})
+    assert redact_obj([row(8) + ": Bearer", _KT_V])[0] == ["[REDACTED:unsettled]", _KT_BEARER]
+def test_kt_counts_in_a_list():
+    assert redact_obj([f"{KT[0]}\n{KT_E}: Bearer", _KT_V])[1] == {"private-key": 1, "orphan-value": 1, "bearer-token": 1}
+    assert redact_text(f"[REDACTED:x]=abcdefgh\n{KT[0]}\n{KT_E}=ijklmnop")[1] == {"private-key": 1, "orphan-value": 2}
+    three = ["go", "X-Api-Key", "abc123"]
+    assert redact_obj(three) == (three, {})
