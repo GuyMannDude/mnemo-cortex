@@ -8,6 +8,8 @@ into a transcript. Every shape here must match the credential it claims to.
 from __future__ import annotations
 
 import json
+import random
+import time
 from unittest.mock import patch
 
 import pytest
@@ -1721,3 +1723,72 @@ def test_fv_time(text):
     t0 = time.monotonic()
     redact_text(text)
     assert time.monotonic() - t0 < 5.0
+
+
+# ── Key tails (END line, no BEGIN line). Synthetic keys only. ──
+_KT = random.Random(7)
+_KT_B = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+def _kt_line(n=64): return "".join(_KT.choice(_KT_B) for _ in range(n))
+KT = [_kt_line(), _kt_line(), _kt_line(), _kt_line(20) + "=="]
+KT_E = "-----END " + "OPENSSH PRIVATE KEY-----"
+KT_M = "[REDACTED:private-key]"
+def _j(sep, pre=""): return sep.join(pre + x for x in KT + [KT_E])
+_T = _j("\n")
+@pytest.mark.parametrize("name,text,want", [
+    ("lf", _T, KT_M), ("crlf", _j("\r\n"), KT_M), ("spaces", _j(" "), KT_M), ("tabs", _j("\t"), KT_M),
+    ("glued", "".join(KT) + KT_E, KT_M), ("blank_lines", _j("\n\n"), KT_M), ("trailing_blanks", _j("  \n"), KT_M),
+    ("json_1", json.dumps(_T), f'"{KT_M}"'), ("json_2", json.dumps(json.dumps(_T)), f'"\\"{KT_M}\\""'),
+    ("json_cr", json.dumps(_j("\r\n")), f'"{KT_M}"'),
+    ("json_key", json.dumps({"k": _T}), f'{{"k": "{KT_M}"}}'),
+    ("rsa", _T.replace("OPENSSH", "RSA"), KT_M), ("plain_kind", _T.replace("OPENSSH ", ""), KT_M),
+    ("one_line", KT[0] + "\n" + KT_E, KT_M), ("indent", _j("\n", "    "), "    " + KT_M),
+    ("quoted", _j("\n", "> "), "> " + KT_M), ("quoted_json", json.dumps(_j("\n", "> ")), f'"> {KT_M}"'),
+    ("piped", _j("\n", "| "), "| " + KT_M), ("diff_minus", _j("\n", "-"), "-" + KT_M),
+    ("numbered", "\n".join(f"  {i}\t{x}" for i, x in enumerate(KT + [KT_E], 9)), "  " + KT_M),
+    ("prose_around", "the end of it:\n" + _T + "\nthen we go on", f"the end of it:\n{KT_M}\nthen we go on"),
+    ("two_tails", _T + "\n" + _T, f"{KT_M}\n{KT_M}"),
+    ("marker_inside", KT[0][:30] + "[REDACTED:github]" + KT[0][40:] + "\n" + KT_E, KT_M),
+    ("short_beside_marker", KT[0] + "\nabcde[REDACTED:github]xyzab\n" + KT_E, KT_M),
+    ("marker_line_inside", KT[0] + "\n[REDACTED:github]\n" + KT[1] + "\n" + KT_E, KT_M),
+    ("last_line_plain", KT[0] + "\nQq\n" + KT_E, KT_M), ("last_line_digit", KT[0] + "\nab9\n" + KT_E, KT_M),
+    ("run_16", "word: " + KT[0][:16].lower().replace("+", "a").replace("/", "b") + KT_E, "word: " + KT_M),
+    ("last_line_over_16", "ab " + "c" * 16 + "\nqq\n" + KT_E, "ab " + KT_M),
+    ("gt_mid_line", KT[0] + " > " + "c" * 20 + "\n" + KT_E, KT[0] + " > " + KT_M),
+    ("dash_starts_text", "-ab9\n" + KT_E, "-" + KT_M), ("short_capital", "abCd\n" + KT_E, KT_M), ("short_digit", "ab9\n" + KT_E, KT_M),
+    ("plain_word_inside", KT[0] + "\nthen\n" + KT[1] + "\n" + KT_E, KT[0] + "\nthen\n" + KT_M),
+    ("run_at_limit", "c" * 32768 + KT_E, KT_M),
+    # stay as they are
+    ("run_over_limit", "c" * 32769 + KT_E, None), ("word_then_marker", "abcde [REDACTED:github]\n" + KT_E, None),
+    ("short_glued", "_ab9\n" + KT_E, None), ("bracket_first", "[ab" + "\n" + KT_E, None), ("bracket_glued", "[ab" + KT_E, None),
+    ("run_15", "word: " + "c" * 15 + "\n" + KT_E, None), ("last_line_over_15", "ab " + "c" * 15 + "\nqq\n" + KT_E, None),
+    ("end_alone", KT_E, None), ("end_after_prose", "Then we saw the end of it\n" + KT_E, None),
+    ("end_after_list", "- the list\n- of words\n" + KT_E, None), ("end_after_marker", "[REDACTED:github]\n" + KT_E, None),
+    ("certificate", "\n".join(KT) + "\n-----END " + "CERTIFICATE-----", None), ("no_end", "\n".join(KT), None),
+    ("dash_mid_line", "a - " + "b" * 4 + "\n" + KT_E, None),
+])
+def test_kt_rows(name, text, want):
+    want = text if want is None else want
+    assert redact_text(text)[0] == want
+    assert redact_text(want) == (want, {})
+def test_kt_counts_and_obj():
+    assert redact_text(_T) == (KT_M, {"private-key": 1})
+    assert redact_obj({"a": [_T, "x"]}) == ({"a": [KT_M, "x"]}, {"private-key": 1})
+def test_kt_whole_key_is_still_one_marker():
+    assert redact_text("-----BEGIN " + "OPENSSH PRIVATE KEY-----\n" + _T) == (KT_M, {"private-key": 1})
+def test_kt_stops_at_the_previous_end_line():
+    t = _T + "\nplain words here\n" + KT_E
+    assert redact_text(t)[0] == f"{KT_M}\nplain words here\n{KT_E}"
+def test_kt_older_rules_finish_first():
+    t = 'Authorization: Basic -G1XJdZWSTpOsukxArHCEc7UoBnB6Clj = "' + KT[0] + KT_E + "=OS5Vp+UqDLpLkjjEENmV"
+    assert redact_text(t)[0] == 'Authorization: Basic [REDACTED:credential-assignment] = "[REDACTED:orphan-value]'
+def test_kt_limit():
+    head, tail = "Ab3/" * 16, "Ab3/" * 16 + "\n"
+    n = 32768 // 65 + 3
+    out, found = redact_text(tail * n + KT_E)
+    assert found == {"private-key": 1} and out.endswith(KT_M)
+    assert 0 < len(out) - len(KT_M) <= 65 * 4
+def test_kt_time_is_linear():
+    for f in (lambda n: ("Ab3/" * 16 + "\n") * (n // 65), lambda n: (KT_E + "\n") * (n // 34), lambda n: " " * n + KT_E,
+              lambda n: ("Qq" + " " * 500) * (n // 502) + KT_E, lambda n: ("-" + " " * 50) * (n // 51) + KT_E, lambda n: "\\" * n + KT_E):
+        a = time.process_time(); redact_text(f(20000)); b = time.process_time(); redact_text(f(160000)); c = time.process_time()
+        assert c - b < 25 * (b - a) + 0.3

@@ -392,8 +392,8 @@ _ORPHAN_PATTERNS = [("orphan-value", re.compile(
     r"(?P<val>(?(q)(?:(?!(?P=q))[^\r\n\\])+|[^\s\"'\\]+))"))]
 
 # A value known only by the words before it. NOT in SECRET_PATTERNS: these run
-# last, on text that everything above has finished with (see redact_text), so
-# they can only hide more. Run earlier, they would cut into a value that
+# on text that everything above has finished with (see redact_text), so they
+# can only hide more. Run earlier, they would cut into a value that
 # another pattern hides whole, and leave the rest of it shown.
 _CONTEXT_PATTERNS = [
     # A flag, blanks, then its value (--password X, as a command line prints
@@ -460,13 +460,87 @@ def _apply_patterns(text: str, found: dict[str, int], patterns, places: list) ->
     return text
 
 
+# ── Key tails: the END line of a private key with no BEGIN line before it ──
+# (a key whose head was clipped away, or a key split across two strings).
+# Run last, on text that _CONTEXT_PATTERNS too have finished with, so it can
+# only hide more. From each END line the walk goes BACK over runs of base64
+# characters and over markers that stand among them, with gaps between:
+# whitespace, JSON-escaped newlines (\n, \r, escaped once or more), a >, | or
+# - that starts its line, or nothing. A run is key body when it is 16 or more
+# characters, or touches a marker, or when a gap, the start of the text or the
+# previous END line sits right before it and it holds a digit, +, / or =, or a
+# capital after its first letter (a short final line). The run right before
+# the END line needs none of that when a run of 16 or more stands above it.
+# The walk stops at anything else, at the previous END line, or after
+# _KEY_TAIL_MAX characters (a run that reaches that limit stays whole). Only
+# the look-aheads read a character again, so the time is linear. The text is
+# read reversed, one match per step: there an escaped newline is n and then
+# backslashes. Body, markers and END line become one marker. With no body run
+# but only markers, or nothing, before it, an END line stays as it is.
+# Known limits: body lines with no END line after them stay (any base64 looks
+# like that), and so do lines that carry anything else beside the body: a # or
+# *, quotes, a line number with a : or an arrow, an escaped tab (\t).
+_KEY_END_RE = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
+_TAIL_GAP_REV_RE = re.compile(r"(?:\s|[nr]\\+|[->|](?=[ \t]*(?:[\r\n]|[nr]\\|\Z)))*")
+_TAIL_RUN_REV_RE = re.compile(r"(?:(?![nr]\\)[A-Za-z0-9+/=])+")
+_TAIL_LONG_REV_RE = re.compile(r"(?:(?![nr]\\)[A-Za-z0-9+/=]){16}")
+_TAIL_MARK_REV_RE = re.compile(r"\][\w-]{1,40}:DETCADER\[")
+_TAIL_SHORT_RE = re.compile(r"[0-9+/=]|.[A-Z]")
+_KEY_TAIL_MAX = 32768
+
+
+def _redact_key_tails(text: str, found: dict[str, int]) -> str:
+    out: list[str] = []
+    kept = 0       # text[:kept] is already in out
+    walked = 0     # nothing before this is walked again
+    for end in _KEY_END_RE.finditer(text):
+        lo = max(walked, end.start() - _KEY_TAIL_MAX)
+        clipped = lo > walked          # the first run may be cut
+        walked = end.end()
+        rev = text[lo:end.start()][::-1]
+        n = len(rev)
+        pos = _TAIL_GAP_REV_RE.match(rev).end()
+        start = None
+        body = False
+        while pos < n:
+            if mark := _TAIL_MARK_REV_RE.match(rev, pos):
+                e = mark.end()
+            elif run := _TAIL_RUN_REV_RE.match(rev, pos):
+                e = run.end()
+                if e == n and clipped:
+                    break              # cut by the limit: stays whole
+                touches = pos and rev[pos - 1] == "[" or _TAIL_MARK_REV_RE.match(rev, e)
+                up = _TAIL_GAP_REV_RE.match(rev, e).end()
+                gapped = e == n or up > e
+                if not (e - pos >= 16 or touches
+                        or gapped and _TAIL_SHORT_RE.search(rev[pos:e][::-1])
+                        or start is None and _TAIL_LONG_REV_RE.match(rev, up)):
+                    break
+                body = True
+            else:
+                break
+            start = lo + n - e
+            pos = _TAIL_GAP_REV_RE.match(rev, e).end()
+        if not body:
+            continue
+        out.append(text[kept:start])
+        out.append(REPLACEMENT_FMT.format(kind="private-key"))
+        kept = end.end()
+        found["private-key"] = found.get("private-key", 0) + 1
+    if not out:
+        return text
+    out.append(text[kept:])
+    return "".join(out)
+
+
 def redact_text(text: str) -> tuple[str, dict[str, int]]:
     """Redact secrets in `text`. Returns (clean_text, {kind: count}).
 
     _settle runs the patterns until nothing changes. Then what still stands of
     a wrapped key noted in the input (carried by place), or found in the
-    settled text, is hidden. When none is left, _CONTEXT_PATTERNS run once.
-    Each time either of the two changed something, all of it runs again: at
+    settled text, is hidden. When none is left, _CONTEXT_PATTERNS run once,
+    and when they change nothing, _redact_key_tails.
+    Each time one of the three changed something, all of it runs again: at
     most _MAX_RUNS times, then the cap of _settle.
 
     A second call on a result returns that result and an empty dict: the
@@ -489,6 +563,8 @@ def redact_text(text: str) -> tuple[str, dict[str, int]]:
             places = []
         else:
             text = _apply_patterns(text, found, _CONTEXT_PATTERNS, places)
+            if text == settled:
+                text = _redact_key_tails(text, found)
             if text == settled:
                 return text, found
     found["unsettled"] = 1
