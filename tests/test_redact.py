@@ -2339,3 +2339,77 @@ def test_embedded_unsettled_is_counted(x, hide):
     assert first.get("unsettled", 0) == gain
     assert ("unsettled" in first) == (gain > 0)
     assert z == y and not second
+
+
+# R11: where the two readings of a JSON string each turned one node whole into a marker, of two different kinds,
+# reading 1's marker stands and the node is not [REDACTED:unsettled]. In the guard whose want is None no node's
+# marker is pinned: only that nothing is readable, the count of `unsettled` and the second call.
+
+def _embedded_whole_marker_rows():
+    S = "Zq7Lm2Vt9Xp4Wb8"; S2 = "otherPw99xQ"; KEEP = "harmless-sibling-71"; MARK = "[REDACTED:unsettled]"
+    K = "Kx7Qm2Vt9Lp4Wz8Rb3Nc6Hd1"
+    c = lambda v: json.dumps(v, separators=(",", ":"))
+    CLIP = lambda k: "-----BEGIN " + "PRIVATE KEY-----\\n" + k                       # a clipped key behind a literal backslash-n
+    M = lambda kind: "[REDACTED:%s]" % kind
+    OR = "sk-or-" + "v1-" + "jOilG13EJmiZn5KVUOy"; GO = "AIza" + "SytRfiUduQ7"; AN = "sk-ant-" + "ajMZbOI7YulBeWabgHED"
+    ANU = "sk-ant-" + "a\\u006aMZ\\u0062OI7YulBeWabgHED"          # AN with two letters as JSON unicode escapes
+    PB = "57R4NDKwx0q1Tw5NPdMFmIDqFp7hHVC24Zva8Z"; PT = "ydRV+tAEaSnEgOou"
+    PEM = "-----BEGIN " + "PRIVATE KEY-----\n" + PB + "/1dP3Yxuc+wcg5PKBFssshpNkg\n" + PT
+    rows = [   # name, input, hide, want, counts
+     ("r11 vendor key under a credential name", {"o": c({"api_key": GO, "n": 1, "note": KEEP})}, [GO[4:]],
+      {"o": c({"api_key": M("google"), "n": 1, "note": KEEP})}, {"google": 1}),
+     ("r11 the input is the string, a list on top", c([{"Authorization": OR}]), [OR[9:]],
+      c([{"Authorization": M("openrouter")}]), {"openrouter": 1}),
+     ("r11 two levels", {"o": c({"n": c({"secret": OR}), "note": KEEP})}, [OR[9:]],
+      {"o": c({"n": c({"secret": M("openrouter")}), "note": KEEP})}, {"openrouter": 1}),
+     ("r11 in a list inside", {"o": c([{"api_key": OR}, 1])}, [OR[9:]],
+      {"o": c([{"api_key": M("openrouter")}, 1])}, {"openrouter": 1}),
+     ("r11 the string is a dict key", {c({"token": OR}): 1}, [OR[9:]],
+      {c({"token": M("openrouter")}): 1}, {"openrouter": 1}),
+     ("r11 a list under a credential name", {"o": c({"set-cookie": [OR, "a=b"]})}, [OR[9:]],
+      {"o": json.dumps({"set-cookie": [M("openrouter"), M("credential-field")]})}, {"openrouter": 1, "credential-field": 1}),
+     ("r11 two such nodes in one string", {"o": c({"api_key": OR, "token": GO, "note": KEEP})}, [OR[9:], GO[4:]],
+      {"o": c({"api_key": M("openrouter"), "token": M("google"), "note": KEEP})}, {"openrouter": 1, "google": 1}),
+     ("r11 two strings, one node each", {"a": c({"api_key": OR}), "b": c({"password": AN})}, [OR[9:], AN[7:]],
+      {"a": c({"api_key": M("openrouter")}), "b": c({"password": M("anthropic")})}, {"openrouter": 1, "anthropic": 1}),
+     ("r11 default separators in the given string", {"o": json.dumps({"api_key": AN, "n": 1})}, [AN[7:]],
+      {"o": json.dumps({"api_key": M("anthropic"), "n": 1})}, {"anthropic": 1}),
+     ("r11 beside a marker the input held", {"o": c({"note": "seen " + MARK, "api_key": OR})}, [OR[9:]],
+      {"o": c({"note": "seen " + MARK, "api_key": M("openrouter")})}, {"openrouter": 1}),
+     ("r11 beside a plain hit", {"o": c({"api_key": OR, "db": "password=" + S})}, [OR[9:], S],
+      {"o": c({"api_key": M("openrouter"), "db": "password=" + M("credential-assignment")})}, {"openrouter": 1, "credential-assignment": 1}),
+     ("r11 private key under a credential name", {"o": c({"cookie": PEM, "n": 1})}, [PB, PT],
+      {"o": c({"cookie": M("private-key"), "n": 1})}, {"private-key": 1}),
+     ("r11 vendor key and a word under a credential name", {"o": c({"Authorization": OR + " " + S2})}, [OR[9:], S2],
+      {"o": c({"Authorization": M("openrouter")})}, {"openrouter": 1}),
+     ("r11 escaped vendor key two strings deep, both orders", {"o": c({"n": c({"token": "ZZ"})}).replace("ZZ", ANU)}, ["YulBeWabgHED"],
+      {"o": c({"n": c({"token": M("credential-field")})})}, {"credential-field": 1}),
+     ("r11 guard: beside a node the readings still disagree on", {"o": c({"api_key": OR, "stdout": CLIP(K)})}, [OR[9:], K],
+      None, None),
+     ("r11 guard: a word and a vendor key under a credential name", {"o": c({"api_key": S2 + " " + OR})}, [OR[9:], S2],
+      {"o": c({"api_key": M("credential-field")})}, {"openrouter": 1, "credential-field": 1}),
+     ("r11 guard: no credential name", {"o": c({"note": OR, "n": 1})}, [OR[9:]],
+      {"o": c({"note": M("openrouter"), "n": 1})}, {"openrouter": 1}),
+    ]
+    return [(name, x, [str(h) for h in hide], want, counts) for name, x, hide, want, counts in rows]
+
+
+@pytest.mark.parametrize("x, hide, want, counts", [
+    pytest.param(x, hide, want, counts, id=re.sub("[^A-Za-z0-9]+", "-", name).strip("-"))
+    for name, x, hide, want, counts in _embedded_whole_marker_rows()])
+def test_embedded_whole_markers_reading_one_stands(x, hide, want, counts):
+    def marks(o):
+        if isinstance(o, dict): return sum(marks(k) + marks(v) for k, v in o.items())
+        if isinstance(o, list): return sum(marks(v) for v in o)
+        return o.count("[REDACTED:unsettled]") if isinstance(o, str) else 0
+    y, first = redact_obj(x)
+    z, second = redact_obj(y)
+    shown = _emb_views(y)
+    assert [h for h in hide if h in shown] == []
+    if want is not None:
+        assert y == want
+        assert dict(first) == counts
+    gain = marks(y) - marks(x)
+    assert first.get("unsettled", 0) == gain
+    assert ("unsettled" in first) == (gain > 0)
+    assert z == y and not second
