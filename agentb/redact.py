@@ -900,8 +900,14 @@ def redact_obj(obj):
     key is left in what they changed. Otherwise it is
     re-serialized (json.dumps, default separators, ASCII escapes), without
     the earlier values of a repeated key.
+
+    unsettled counts, for each string and each dict key outside any JSON
+    string, at least the [REDACTED:unsettled] markers it holds more than it
+    held as given.
     """
     totals: dict[str, int] = {}
+    marker = REPLACEMENT_FMT.format(kind="unsettled")
+    uncounted: list[int] = []   # per string at depth 0: markers gained, not counted
     walked = [0]
 
     def _merge(into: dict[str, int], counts: dict[str, int]) -> None:
@@ -1011,8 +1017,10 @@ def redact_obj(obj):
     def _credential_leaf(value, depth: int, into: dict[str, int]):
         # Under a credential name. A value the allowlist spares is walked, and
         # goes after all when the walk hid a part of it.
+        before = len(uncounted)
         clean = value if _is_credential_value(value) else _walk(value, depth, into)
         if _is_credential_value(clean):
+            del uncounted[before:]      # its markers go with it
             into["credential-field"] = into.get("credential-field", 0) + 1
             return REPLACEMENT_FMT.format(kind="credential-field")
         return clean
@@ -1023,7 +1031,19 @@ def redact_obj(obj):
             if walked[0] % _EMBEDDED_YIELD_EVERY == 0:
                 _maybe_yield()
         if isinstance(node, str):
-            return _string(node, depth, into)
+            if depth:
+                return _string(node, depth, into)
+            # The join writes markers and counts none. What this string gained
+            # is settled here, at the top: inside a JSON string a count also
+            # decides whether that string is rewritten.
+            counts: dict[str, int] = {}
+            clean = _string(node, depth, counts)
+            _merge(into, counts)
+            if clean != node:
+                short = clean.count(marker) - node.count(marker) - counts.get("unsettled", 0)
+                if short > 0:
+                    uncounted.append(short)
+            return clean
         if isinstance(node, list):
             clean = []
             before = None      # the string before, in its four forms
@@ -1032,6 +1052,7 @@ def redact_obj(obj):
                     before = None
                     clean.append(_walk(item, depth, into))
                     continue
+                owed = len(uncounted)
                 full = _walk(item, depth, into)
                 # Before the escaped and embedded steps, then before the key
                 # tail step (only a string with an END line can differ there).
@@ -1047,6 +1068,7 @@ def redact_obj(obj):
                             or _neighbour_kind(before[3], full, pair))
                 before = (item, base, plain, full)
                 if kind:
+                    del uncounted[owed:]        # its markers go with it
                     _merge(into, {kind: 1})
                     full = REPLACEMENT_FMT.format(kind=kind)
                 clean.append(full)
@@ -1080,4 +1102,7 @@ def redact_obj(obj):
             return out
         return node
 
-    return _walk(obj, 0, totals), totals
+    out = _walk(obj, 0, totals)
+    if uncounted:
+        totals["unsettled"] = totals.get("unsettled", 0) + sum(uncounted)
+    return out, totals
