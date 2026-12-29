@@ -2167,13 +2167,13 @@ def _embedded_rulings():
     row("dup G value(secret),value(null), name AFTER", {"o": '{"value":"%s","value":null,"key":"API_TOKEN"}' % S}, [S], [])
     # R-BOTH: what either reading hides is hidden.
     for n in (2, 3):
-        row("clipped key nested %d" % n, nest({"out": PEM, "note": KEEP}, n), [K], [KEEP])
+        row("clipped key nested %d" % n, nest({"out": PEM, "note": KEEP}, n), [K] + PEM.split("\n")[2:], [KEEP])
     row("Cookie..Bearer list in a leaf", {"c": json.dumps(["Cookie: a=b Bearer", K, KEEP])}, [K], [KEEP])
     row("Cookie..Bearer list two levels", nest({"c": json.dumps(["Cookie: a=b Bearer", K]), "note": KEEP}, 1), [K], [KEEP])
     row("flag list in a leaf after a text hit", {"c": json.dumps([{"password": S2}, ["--token", S], KEEP])}, [S, S2], [KEEP])
     # both readings change ONE string, each hides a part the other shows: the string goes (M11)
     U = "Qw3"; UESC = "".join("\\u%04x" % ord(ch) for ch in U)
-    row("one string, two readings, each hides a part", nest({"out": "see http://u:" + UESC + "@h.example then " + PEM, "note": KEEP}, 2), [K, "u:" + U + "@"], [KEEP])
+    row("one string, two readings, each hides a part", nest({"out": "see http://u:" + UESC + "@h.example then " + PEM, "note": KEEP}, 2), [K, "u:" + U + "@"] + PEM.split("\n")[2:], [KEEP])
     # S697, reduced from pool case 9698: reading 1 hides the token (its value ends at the backslash of \/), reading 2 does not
     # (decoded, the value runs on into ${API_KEY}); both change the string because of the second hit. GREEN on the base: a guard.
     row("slash-escape token + second hit in one string (M11)", {"o": '{"name": ["--token=%s\\/x${API_KEY} and password=%s end"], "note": "%s"}' % (S, S2, KEEP)}, [S, S2], [KEEP])
@@ -2212,7 +2212,7 @@ def _embedded_rulings():
     for n in (8, 9): row("cap number level %d" % n, nest({"password": N}, n, True), [N], [KEEP, MARK])
     # a secret in a dictionary KEY inside a leaf
     row("key: password=<secret> as a key", {"o": json.dumps({"password=" + S: 1, "note": KEEP})}, [S], [KEEP])
-    row("key: Bearer <secret> as a key", {"o": json.dumps({"Authorization: Bearer " + S + S2: 1, "note": KEEP})}, [S + S2], [KEEP])
+    row("key: Bearer <secret> as a key", {"o": json.dumps({"Authorization: Bearer " + S + S2: 1, "note": KEEP})}, [S, S2], [KEEP])
     row("key: nested leaf, secret key", nest({"password=" + S: 1}, 2, True), [S], [KEEP])
     return ROWS, views
 
