@@ -1911,12 +1911,21 @@ def test_m1_embedded_json_credential_key_redacted(levels, value, n):
     assert "[REDACTED:credential-field]" in blob
 
 
-@pytest.mark.parametrize("levels", [4, 5, 6, 7, 9])
+@pytest.mark.parametrize("levels", [4, 5, 6])
 def test_m1_deeper_levels_and_past_the_cap(levels):
-    """Up to the cap the walk finds it; past it the escaped field pattern."""
+    """Up to the cap the walk finds it; past it, see the next test."""
     clean, counts = redact_obj({"content": _embed({"password": _NESTED_SECRET}, levels)})
     assert _NESTED_SECRET not in json.dumps(clean)
     assert counts == {"credential-field": 1}
+
+
+@pytest.mark.parametrize("levels", [7, 9])
+def test_m1_past_the_cap_goes_whole(levels):
+    """Past the cap what still is JSON becomes the marker whole."""
+    clean, counts = redact_obj({"content": _embed({"password": _NESTED_SECRET}, levels)})
+    assert _NESTED_SECRET not in json.dumps(clean)
+    assert "[REDACTED:unsettled]" in json.dumps(clean)
+    assert "unsettled" in counts
 
 
 def test_m1_embedded_array_leaf():
@@ -2005,7 +2014,8 @@ def test_m7_strings_far_past_the_cap_fall_back_to_text():
     "far past the cap": 65535 backslashes before each quote."""
     clean, counts = redact_obj({"content": _embed({"password": _NESTED_SECRET}, 16)})
     assert _NESTED_SECRET not in json.dumps(clean)
-    assert counts == {"credential-field": 1}
+    assert "[REDACTED:unsettled]" in json.dumps(clean)
+    assert "unsettled" in counts
 
 
 def test_m7_deep_containers_inside_a_leaf():
@@ -2015,7 +2025,10 @@ def test_m7_deep_containers_inside_a_leaf():
     for depth in (900, 5000, 200000):          # walk limit, parse limit, far past
         leaf = "[" * depth + '"x"' + "]" * depth
         clean, counts = redact_obj({"content": leaf})
-        assert clean["content"] == leaf and counts == {}
+        if depth == 900:
+            assert clean["content"] == leaf and counts == {}
+        else:                                  # cannot be read: goes whole
+            assert clean["content"] == "[REDACTED:unsettled]" and counts == {"unsettled": 1}
         leaf = "[" * depth + json.dumps({"password": _NESTED_SECRET}) + "]" * depth
         clean, counts = redact_obj({"content": leaf})
         assert _NESTED_SECRET not in json.dumps(clean)
