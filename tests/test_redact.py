@@ -2220,6 +2220,12 @@ def _embedded_rulings():
     row("r9 dropped object beside a text hit, one level", {"o": DUP}, [S], [])
     row("r9 dropped object beside a text hit, two levels", {"o": json.dumps({"n": DUP}, separators=(",", ":"))}, [S], [])
     row("r9 dropped object beside a text hit, in a list", {"o": json.dumps([DUP, 1], separators=(",", ":"))}, [S], [])
+    # Such a leaf is rewritten, never turned whole into a marker: the kept pair's name and a harmless sibling stay.
+    NAME = "MY_PASSPHRASE"; c = lambda v: json.dumps(v, separators=(",", ":"))
+    DUPK = '{"MY_PASSPHRASE":{"a":"%s"},"MY_PASSPHRASE":"ok","note":"%s"}' % (S, KEEP)
+    row("r9 dropped object: kept pair's name and its sibling stay, one level", {"o": DUPK}, [S], [NAME, KEEP])
+    row("r9 dropped object: kept pair's name and its sibling stay, two levels", {"o": c({"n": DUPK})}, [S], [NAME, KEEP])
+    row("r9 dropped object: kept pair's name and its sibling stay, in a list", {"o": c([DUPK, 1])}, [S], [NAME, KEEP])
     return ROWS, views
 
 
@@ -2245,13 +2251,23 @@ def test_embedded_rulings_row(x, hide, keep, same):
 
 def _embedded_text_rows():
     S = "Zq7Lm2Vt9Xp4Wb8"; M = "[REDACTED:credential-field]"
+    c = lambda v: json.dumps(v, separators=(",", ":"))
+    ODD = '{ "password" :"%s",\t"n":1 }'
+    OUT = '{ "n" : %s ,\t"k":[1, 2] }'
     return [
         # name, input, exact result, exact counts
         ("r9 reading 1's text stands, compact", {"o": '{"password":"%s","n":1}' % S}, {"o": '{"password":"%s","n":1}' % M}, {"credential-field": 1}),
         ("r9 reading 1's text stands, odd spacing", {"o": '{ "password" :"%s",\t"n":1 }' % S}, {"o": '{ "password" :"%s",\t"n":1 }' % M}, {"credential-field": 1}),
         ("r9 reading 1's text stands, two levels", {"o": json.dumps({"n": '{"password":"%s","k":[1,2]}' % S}, separators=(",", ":"))},
          {"o": json.dumps({"n": '{"password":"%s","k":[1,2]}' % M}, separators=(",", ":"))}, {"credential-field": 1}),
-    ]
+    ] + [(name, {"o": f(S)}, {"o": f(M)}, {"credential-field": 1}) for name, f in [
+        # the first reading's text stands at every level of embedding, each JSON string judged where it stands
+        ("r9 reading 1's text stands, odd spacing inside a compact leaf", lambda v: c({"n": ODD % v})),
+        ("r9 reading 1's text stands, odd spacing outside a compact leaf", lambda v: OUT % json.dumps('{"password":"%s","k":[1,2]}' % v)),
+        ("r9 reading 1's text stands, odd spacing at both levels", lambda v: OUT % json.dumps(ODD % v)),
+        ("r9 reading 1's text stands, odd spacing in a list", lambda v: "[ %s ,  1 ]" % json.dumps(ODD % v)),
+        ("r9 reading 1's text stands, odd spacing three levels", lambda v: c({"a": c({"b": ODD % v})})),
+    ]]
 
 
 @pytest.mark.parametrize("x, exact, counts", [
