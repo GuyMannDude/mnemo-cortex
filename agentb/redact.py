@@ -456,6 +456,22 @@ _ESCAPED_PATTERNS = [
 ]
 _MAX_RUNS = 8
 
+# What a text must hold before any step of redact_text can change it. Every
+# pattern above, the split-key scan and the key tail step need one of these:
+# a credential word (KEY covers the PEM lines and tskey-, pass covers
+# password, passwd and passphrase), :// (URLs, webhooks), a marker, or the
+# prefix of a vendor key. The words are case-insensitive as in the patterns,
+# by the same engine (it reads the long s as s, for one). The lookahead only
+# saves time: it holds the first character of every alternative.
+# A NEW PATTERN THAT NEEDS NONE OF THESE MUST ADD ITS OWN HERE, or it is
+# never tried.
+_TRIGGER_RE = re.compile(
+    r"(?=(?i:[pstcakb:\[rgxhne]))(?:"
+    r"(?i:pass|secret|token|credential|authorization|cookie|key|bearer)"
+    r"|://|\[REDACTED:"
+    r"|sk-|[rs]k_|gh[pousr]_|github_pat_|A(?:KIA|SIA|BIA|CCA|Iza)"
+    r"|xox|hf_|npm_|shp|eyJ)")
+
 
 def _apply_patterns(text: str, found: dict[str, int], patterns, places: list) -> str:
     for kind, pattern in patterns:
@@ -638,6 +654,10 @@ def redact_text(text: str) -> tuple[str, dict[str, int]]:
 
 
 def _redact_text(text: str, hand_over: bool) -> tuple[str, dict[str, int]]:
+    if _TRIGGER_RE.search(text) is None:
+        if text and hand_over:
+            _maybe_yield()
+        return text, {}
     text, found = _redact_plain(text, hand_over)
     for _ in range(_MAX_RUNS + 1):
         opened = _apply_patterns(text, found, _ESCAPED_PATTERNS, [])
