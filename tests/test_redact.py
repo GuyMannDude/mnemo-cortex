@@ -2214,6 +2214,12 @@ def _embedded_rulings():
     row("key: password=<secret> as a key", {"o": json.dumps({"password=" + S: 1, "note": KEEP})}, [S], [KEEP])
     row("key: Bearer <secret> as a key", {"o": json.dumps({"Authorization: Bearer " + S + S2: 1, "note": KEEP})}, [S, S2], [KEEP])
     row("key: nested leaf, secret key", nest({"password=" + S: 1}, 2, True), [S], [KEEP])
+    # R9: no rewrite without a hide. But a text that was hidden in and still carries a pair the parser drops
+    # (here an OBJECT under a credential name) is rewritten, so the dropped value is not in the result.
+    DUP = '{"MY_PASSPHRASE":{"a":"%s"},"MY_PASSPHRASE":"ok"}' % S
+    row("r9 dropped object beside a text hit, one level", {"o": DUP}, [S], [])
+    row("r9 dropped object beside a text hit, two levels", {"o": json.dumps({"n": DUP}, separators=(",", ":"))}, [S], [])
+    row("r9 dropped object beside a text hit, in a list", {"o": json.dumps([DUP, 1], separators=(",", ":"))}, [S], [])
     return ROWS, views
 
 
@@ -2232,3 +2238,28 @@ def test_embedded_rulings_row(x, hide, keep, same):
     assert z == y and not second
     if same:
         assert y == x and not first
+
+
+# R9: where the second reading hides nothing more than the first, the leaf comes back as the first
+# reading's text, spacing as given, and a hit is counted once.
+
+def _embedded_text_rows():
+    S = "Zq7Lm2Vt9Xp4Wb8"; M = "[REDACTED:credential-field]"
+    return [
+        # name, input, exact result, exact counts
+        ("r9 reading 1's text stands, compact", {"o": '{"password":"%s","n":1}' % S}, {"o": '{"password":"%s","n":1}' % M}, {"credential-field": 1}),
+        ("r9 reading 1's text stands, odd spacing", {"o": '{ "password" :"%s",\t"n":1 }' % S}, {"o": '{ "password" :"%s",\t"n":1 }' % M}, {"credential-field": 1}),
+        ("r9 reading 1's text stands, two levels", {"o": json.dumps({"n": '{"password":"%s","k":[1,2]}' % S}, separators=(",", ":"))},
+         {"o": json.dumps({"n": '{"password":"%s","k":[1,2]}' % M}, separators=(",", ":"))}, {"credential-field": 1}),
+    ]
+
+
+@pytest.mark.parametrize("x, exact, counts", [
+    pytest.param(x, exact, counts, id=re.sub("[^A-Za-z0-9]+", "-", name).strip("-"))
+    for name, x, exact, counts in _embedded_text_rows()])
+def test_embedded_reading_one_text_stands(x, exact, counts):
+    y, first = redact_obj(x)
+    assert y == exact
+    assert dict(first) == counts
+    z, second = redact_obj(y)
+    assert z == y and dict(second) == {}
