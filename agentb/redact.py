@@ -783,14 +783,106 @@ def _names_credential(node: dict) -> bool:
 # carry backslashes, so neither the key walk nor the field pattern sees
 # the name next to its value. A string leaf that is, as a whole, a JSON
 # object or array is walked as the object it carries, strings inside it
-# too, up to this many levels of strings inside strings; past the cap
-# (and for any leaf that does not parse) the text patterns still run,
-# including the escaped field form above.
+# too, up to this many levels of strings inside strings. At the cap a string
+# gets the text patterns, and becomes [REDACTED:unsettled] whole when their
+# result still is a JSON object or array. A string that is no JSON (cut off,
+# several JSON values) stands with the text patterns, the escaped field form
+# above among them; one that looks like JSON and cannot be read or walked (a
+# number too long, nested too deep) becomes the marker too.
 _EMBEDDED_JSON_MAX_DEPTH = 6
 # Nodes walked inside embedded JSON between GIL hand-offs. A string in there
 # hands over by itself only at this many characters or more: one hand-off per
 # short string cost more than all the patterns.
 _EMBEDDED_YIELD_EVERY = 4096
+
+
+class _Repeats(dict):
+    """A parsed JSON object that had a key twice. The dict holds each key's
+    last value, as json.loads does; record is _names_credential over every
+    pair, the dropped ones too."""
+    record = False
+
+
+def _load_embedded(s: str, dropped: list):
+    """The object or array the JSON string s carries, or None when s is no
+    such string. Raises ValueError or RecursionError when s looks like one
+    and cannot be read. Each dropped earlier value of a repeated key goes
+    into dropped, under its key, with its object's record verdict."""
+    t = s.strip()
+    if not (len(t) > 1 and t[0] in "{[" and t[-1] in "}]"):
+        return None
+
+    def _pairs(pairs):
+        d = {}
+        twice = []
+        for k, v in pairs:
+            if k in d:
+                twice.append(_Repeats({k: d[k]}))
+            d[k] = v
+        if twice:
+            d = _Repeats(d)
+            record = any(_names_credential({k: v}) for k, v in pairs)
+            for one in (d, *twice):
+                one.record = record
+            dropped.extend(twice)
+        return d
+
+    try:
+        return json.loads(s, object_pairs_hook=_pairs)
+    except json.JSONDecodeError:
+        return None
+
+
+def _free_key(key, taken: dict):
+    """key, or key#2, key#3, ... when taken already has it."""
+    if key not in taken:
+        return key
+    n = 2
+    while f"{key}#{n}" in taken:
+        n += 1
+    return f"{key}#{n}"
+
+
+def _join_readings(given, one, two):
+    """What either reading of given hides, node by node, by position: where
+    one reading left a node as it was, the other's is taken; where both
+    changed it to different things that cannot be joined inside, the marker.
+    A JSON string that comes out as reading one has it keeps reading one's
+    text, unless that text was hidden in and still carries a dropped pair."""
+    if isinstance(one, str) and isinstance(two, str):
+        if one == given:
+            one = two
+        elif two == given:
+            two = one
+        if one == given:
+            return one
+        repeats: list = []
+        a = _load_embedded(one, repeats)
+        b = a if one == two else _load_embedded(two, [])
+        g = _load_embedded(given, []) if isinstance(given, str) else None
+        if a is None or b is None or (g is None and one != two):
+            return one if one == two else REPLACEMENT_FMT.format(kind="unsettled")
+        joined = json.dumps(_join_readings(g, a, b))
+        return one if not repeats and joined == json.dumps(a) else joined
+    same = one is two
+    if (isinstance(one, dict) and isinstance(two, dict) and len(one) == len(two)
+            and (same or isinstance(given, dict) and len(given) == len(one))):
+        old = (list(given.items()) if isinstance(given, dict) and len(given) == len(one)
+               else [(None, None)] * len(one))
+        out: dict = {}
+        for (gk, gv), (ak, av), (bk, bv) in zip(old, one.items(), two.items()):
+            out[_free_key(_join_readings(gk, ak, bk), out)] = _join_readings(gv, av, bv)
+        return out
+    if (isinstance(one, list) and isinstance(two, list) and len(one) == len(two)
+            and (same or isinstance(given, list) and len(given) == len(one))):
+        old = (given if isinstance(given, list) and len(given) == len(one)
+               else [None] * len(one))
+        return [_join_readings(g, a, b) for g, a, b in zip(old, one, two)]
+    # Compared as text: NaN is not equal to itself, and True equals 1.
+    g, a, b = json.dumps(given), json.dumps(one), json.dumps(two)
+    if a == g:
+        return two
+    return one if b in (g, a) else REPLACEMENT_FMT.format(kind="unsettled")
 
 
 def redact_obj(obj):
@@ -800,9 +892,14 @@ def redact_obj(obj):
     untouched. Used for /ingest metadata, key_facts lists, etc.
 
     A string leaf that is a whole JSON object or array is walked as that
-    object (see _EMBEDDED_JSON_MAX_DEPTH). It comes back byte-identical
-    unless something inside it was redacted; only then is it re-serialized
-    (json.dumps, default separators, ASCII escapes).
+    object (see _EMBEDDED_JSON_MAX_DEPTH for the cap and for a leaf that
+    cannot be read). Where the text patterns change it, it is read a second
+    time, the walk first, and what either reading hides is hidden. It comes
+    back byte-identical when nothing in it was redacted, and with its own
+    spacing when the text patterns alone hid all there was and no repeated
+    key is left in what they changed. Otherwise it is
+    re-serialized (json.dumps, default separators, ASCII escapes), without
+    the earlier values of a repeated key.
     """
     totals: dict[str, int] = {}
     walked = [0]
@@ -814,57 +911,96 @@ def redact_obj(obj):
     def _hands_over(s: str, depth: int) -> bool:
         return not depth or len(s) >= _EMBEDDED_YIELD_EVERY
 
-    def _string(s: str, depth: int, into: dict[str, int]) -> str:
-        # The text patterns first, on the string as given: they read escapes
-        # that the parse below undoes. Then the walk of what it carries, on
-        # their result, so it can only hide more. The top leaf repeats until
-        # nothing changes; the levels inside repeat with it.
-        clean, counts = _redact_inner(s, _hands_over(s, depth)) if depth else redact_text(s)
-        _merge(into, counts)
-        if depth >= _EMBEDDED_JSON_MAX_DEPTH:
-            return clean
-        for _ in range(_MAX_RUNS + 1):
-            t = clean.strip()
-            if not (len(t) > 1 and t[0] in "{[" and t[-1] in "}]"):
-                return clean
-            opened = _embedded(clean, depth, into)
-            if opened is None or opened == clean:
-                return clean
-            clean = opened
-            if depth:
-                return clean
-        into["unsettled"] = 1
+    def _unsettled(into: dict[str, int]) -> str:
+        into["unsettled"] = into.get("unsettled", 0) + 1
         return REPLACEMENT_FMT.format(kind="unsettled")
 
-    def _embedded(s: str, depth: int, into: dict[str, int]):
-        """The redacted re-serialization of s, or None when s does not
-        parse or nothing inside it was redacted (s then stands)."""
-        dropped: list = []
+    def _string(s: str, depth: int, into: dict[str, int]) -> str:
+        # Reading 1: the text patterns first, on the string as given (they
+        # read escapes that the parse below undoes), then the walk of what it
+        # carries, on their result. The top leaf repeats the walk until
+        # nothing changes; the levels inside repeat with it. Then, when the
+        # text patterns changed s, reading 2 and the join, which only take
+        # away; the top leaf repeats all of it until the join changes nothing.
+        for _ in range(_MAX_RUNS + 1):
+            clean, counts = _redact_inner(s, _hands_over(s, depth)) if depth else redact_text(s)
+            if depth >= _EMBEDDED_JSON_MAX_DEPTH:
+                _merge(into, counts)
+                try:
+                    return clean if _load_embedded(clean, []) is None else _unsettled(into)
+                except (ValueError, RecursionError):
+                    return _unsettled(into)
+            changed = clean != s
+            for _ in range(_MAX_RUNS + 1):
+                opened = _embedded(clean, depth, counts)
+                if opened is None or opened == clean:
+                    break
+                clean = opened
+                if depth:
+                    break
+            else:
+                _merge(into, counts)
+                into["unsettled"] = 1
+                return REPLACEMENT_FMT.format(kind="unsettled")
+            joined = _both(s, clean, depth, counts) if changed else None
+            _merge(into, counts)
+            if joined is None:
+                return clean
+            if depth:
+                return joined
+            s = joined
+        return _unsettled(into)
 
-        def _pairs(pairs):
-            d = {}
-            for k, v in pairs:
-                if k in d:
-                    # kept under its key, so a credential name still counts
-                    dropped.append({k: d[k]})
-                d[k] = v
-            return d
-
+    def _both(s: str, first: str, depth: int, counts: dict[str, int]):
+        """Reading 2 of s, joined with reading 1 (first, its counts in
+        counts). None when first stands: it is the marker, s is no JSON, or
+        the join hides nothing more and drops nothing."""
+        if first == REPLACEMENT_FMT.format(kind="unsettled"):
+            return None
         found: dict[str, int] = {}
         try:
-            inner = json.loads(s, object_pairs_hook=_pairs)
-            if not isinstance(inner, (dict, list)):
+            dropped: list = []
+            given = _load_embedded(s, dropped)
+            if given is None:
                 return None
-            clean = _walk(inner, depth + 1, found)
-            # A duplicated key's earlier value is dropped by the parse; a
-            # secret in it still counts, and the rewrite below leaves it out.
-            for value in dropped:
-                _walk(value, depth + 1, found)
+            out = json.dumps(_walk_embedded(given, dropped, depth, found))
+            out, more = _redact_inner(out, _hands_over(out, depth)) if depth else redact_text(out)
+            _merge(found, more)
+            if _load_embedded(first, []) is None or _load_embedded(out, []) is None:
+                return _unsettled(counts)
+            joined = _join_readings(s, first, out)
+        except (ValueError, RecursionError):
+            return _unsettled(counts)
+        if joined == first:
+            return None
+        for kind, n in found.items():
+            counts[kind] = max(counts.get(kind, 0), n)
+        return joined
+
+    def _walk_embedded(inner, dropped: list, depth: int, found: dict[str, int]):
+        """The walk of what a JSON string carries. The rewrite leaves a
+        repeated key's earlier value out; a secret in it still counts."""
+        clean = _walk(inner, depth + 1, found)
+        for value in dropped:
+            _walk(value, depth + 1, found)
+        return clean
+
+    def _embedded(s: str, depth: int, into: dict[str, int]):
+        """The redacted re-serialization of s, the marker when s looks like
+        JSON and cannot be read or walked, or None when s is no JSON object
+        or array or nothing inside it was redacted (s then stands)."""
+        dropped: list = []
+        found: dict[str, int] = {}
+        try:
+            inner = _load_embedded(s, dropped)
+            if inner is None:
+                return None
+            clean = _walk_embedded(inner, dropped, depth, found)
             if not found:
                 return None
             out = json.dumps(clean, ensure_ascii=True)
         except (ValueError, RecursionError):
-            return None
+            return _unsettled(into)
         # The text patterns over the rewrite: a new marker or the ASCII
         # escapes can open the way for one.
         out, counts = _redact_inner(out, _hands_over(out, depth)) if depth else redact_text(out)
@@ -924,14 +1060,9 @@ def redact_obj(obj):
             # that lands on an occupied slot gets '#2', '#3', ... so every
             # value survives (review of 1717aeb).
             out: dict = {}
-            record = _names_credential(node)
+            record = node.record if isinstance(node, _Repeats) else _names_credential(node)
             for key, value in node.items():
-                new_key = _walk(key, depth, into) if isinstance(key, str) else key
-                if new_key in out:
-                    n = 2
-                    while f"{new_key}#{n}" in out:
-                        n += 1
-                    new_key = f"{new_key}#{n}"
+                new_key = _free_key(_walk(key, depth, into) if isinstance(key, str) else key, out)
                 if (isinstance(key, str) and _CREDENTIAL_KEY_RE.fullmatch(key)
                         and isinstance(value, list)):
                     # v4.26.1: a list under a credential name (Node gives
