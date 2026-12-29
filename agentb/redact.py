@@ -23,6 +23,7 @@ what category of secret was removed without leaking entropy.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import sys
 import time
@@ -429,6 +430,30 @@ _CONTEXT_PATTERNS = [
         r"(?![a-z]{1,15}(?![^\s\"'\\]))"
         r"(?P<val>(?(sch)[^\s\"'\\]{8,}+|[^\s\"'\\]{16,}+))")),
 ]
+# Fields and quoted literals whose quotes are escaped. NOT in SECRET_PATTERNS:
+# they run last, on the finished text of _redact_plain (see redact_text). Run
+# earlier, a value could take the words that give the next one away (a flag at
+# the end of a field value), and that next value would then show.
+_ESCAPED_PATTERNS = [
+    # The quoted literal two or more escape levels down (REDACTION_VERSION
+    # 12): password = \\\"abc123\\\" (one level is the \\? above).
+    ("credential-assignment", re.compile(
+        rf"{_ASSIGN_NAME}\s*=\s*(?P<bs>\\{{2,}})\""
+        r'(?P<val>[^"\\\n]{6,})(?P=bs)"')),
+    # The same field with its quotes escaped (REDACTION_VERSION 12): JSON
+    # printed inside a JSON string carries \"password\": \"...\" (one
+    # backslash), one level deeper \\\"...\\\" (three). The name and value
+    # quotes need the same run (bs, 2**L - 1 at level L). Before a quote,
+    # whole groups of 2*bs+2 backslashes are escaped backslashes in the
+    # value; what is left decides: bs closes the value, 2*bs+1 is a quote
+    # inside it (so a value may end in a backslash). Runs are taken whole
+    # (possessive), and the lookbehind keeps a scan from restarting inside
+    # one, so a long backslash run stays linear.
+    ("credential-field", re.compile(
+        rf'(?<!\\)(?P<bs>\\+)"{_CREDENTIAL_NAME}(?P=bs)"\s*:\s*(?P=bs)"'
+        r'(?P<val>(?:[^"\\\n]|\\++(?!")|(?:(?P=bs)\\(?P=bs)\\)*+(?P=bs)\\(?P=bs)")+'
+        r'(?:(?P=bs)\\(?P=bs)\\)*+)(?P=bs)"')),
+]
 _MAX_RUNS = 8
 
 
@@ -576,8 +601,8 @@ def _redact_base(text: str) -> tuple[str, dict[str, int]]:
     return REPLACEMENT_FMT.format(kind="unsettled"), found
 
 
-def redact_text(text: str) -> tuple[str, dict[str, int]]:
-    """Redact secrets in `text`. Returns (clean_text, {kind: count}).
+def _redact_plain(text: str) -> tuple[str, dict[str, int]]:
+    """Everything but _ESCAPED_PATTERNS. Returns (clean_text, {kind: count}).
 
     _redact_base to its end, then the key tail step on its result. A new
     marker can open the way for a pattern, so after each change _redact_base
@@ -591,6 +616,26 @@ def redact_text(text: str) -> tuple[str, dict[str, int]]:
         if tailed == text:
             return text, found
         text, more = _redact_base(tailed)
+        for kind, n in more.items():
+            found[kind] = found.get(kind, 0) + n
+    found["unsettled"] = 1
+    return REPLACEMENT_FMT.format(kind="unsettled"), found
+
+
+def redact_text(text: str) -> tuple[str, dict[str, int]]:
+    """Redact secrets in `text`. Returns (clean_text, {kind: count}).
+
+    _redact_plain to its end, then _ESCAPED_PATTERNS on its result, so they
+    can only hide more. After each change _redact_plain runs again: at most
+    _MAX_RUNS changes, then the whole text becomes [REDACTED:unsettled]. A
+    second call on a result returns that result and an empty dict.
+    """
+    text, found = _redact_plain(text)
+    for _ in range(_MAX_RUNS + 1):
+        opened = _apply_patterns(text, found, _ESCAPED_PATTERNS, [])
+        if opened == text:
+            return text, found
+        text, more = _redact_plain(opened)
         for kind, n in more.items():
             found[kind] = found.get(kind, 0) + n
     found["unsettled"] = 1
@@ -663,9 +708,10 @@ def _is_credential_value(value) -> bool:
 
 # Lists whose context sits in the NEIGHBOURING string (redact_obj). Redacting
 # can take away the very word that gives the next string away (a Bearer right
-# after a key), so a pair is read three ways, and hidden when one of them says
-# so: both strings before the key tail step, both as redact_text returns them
-# (what a second call reads), and the first string as given:
+# after a key), so a pair is read four ways, and hidden when one of them says
+# so: both strings before the key tail step, both as _redact_plain returns
+# them, the first string as given with the second from _redact_plain, and both
+# as they are returned (what a second call reads):
 #  - an argv flag (_FLAG_RE, the whole element) then its value: the value
 #    goes whatever its length, unless it is empty, starts with a dash, or
 #    the allowlist spares it (<...> with a marker in it is not spared). A flag
@@ -700,52 +746,136 @@ def _names_credential(node: dict) -> bool:
                for k, v in node.items())
 
 
+# Embedded JSON (REDACTION_VERSION 12, snag-mnemo-redaction-misses-secret-
+# two-json-levels-deep): a tool output that printed JSON holding a JSON
+# string reaches redact_obj as a string leaf whose quotes, one level down,
+# carry backslashes, so neither the key walk nor the field pattern sees
+# the name next to its value. A string leaf that is, as a whole, a JSON
+# object or array is walked as the object it carries, strings inside it
+# too, up to this many levels of strings inside strings; past the cap
+# (and for any leaf that does not parse) the text patterns still run,
+# including the escaped field form above.
+_EMBEDDED_JSON_MAX_DEPTH = 6
+# Nodes walked inside embedded JSON between GIL hand-offs: a big array of
+# numbers runs no redact_text call, so it would never hand over otherwise.
+_EMBEDDED_YIELD_EVERY = 4096
+
+
 def redact_obj(obj):
     """Recursively redact every string inside dicts/lists/strings.
 
     Returns (clean_obj, {kind: count}). Non-string leaves pass through
     untouched. Used for /ingest metadata, key_facts lists, etc.
+
+    A string leaf that is a whole JSON object or array is walked as that
+    object (see _EMBEDDED_JSON_MAX_DEPTH). It comes back byte-identical
+    unless something inside it was redacted; only then is it re-serialized
+    (json.dumps, default separators, ASCII escapes).
     """
     totals: dict[str, int] = {}
+    walked = [0]
 
-    def _merge(counts: dict[str, int]) -> None:
+    def _merge(into: dict[str, int], counts: dict[str, int]) -> None:
         for k, v in counts.items():
-            totals[k] = totals.get(k, 0) + v
+            into[k] = into.get(k, 0) + v
 
-    def _credential_leaf(value):
+    def _string(s: str, depth: int, into: dict[str, int]) -> str:
+        # The text patterns first, on the string as given: they read escapes
+        # that the parse below undoes. Then the walk of what it carries, on
+        # their result, so it can only hide more. The top leaf repeats until
+        # nothing changes; the levels inside repeat with it.
+        clean, counts = redact_text(s)
+        _merge(into, counts)
+        if depth >= _EMBEDDED_JSON_MAX_DEPTH:
+            return clean
+        for _ in range(_MAX_RUNS + 1):
+            t = clean.strip()
+            if not (len(t) > 1 and t[0] in "{[" and t[-1] in "}]"):
+                return clean
+            opened = _embedded(clean, depth, into)
+            if opened is None or opened == clean:
+                return clean
+            clean = opened
+            if depth:
+                return clean
+        into["unsettled"] = 1
+        return REPLACEMENT_FMT.format(kind="unsettled")
+
+    def _embedded(s: str, depth: int, into: dict[str, int]):
+        """The redacted re-serialization of s, or None when s does not
+        parse or nothing inside it was redacted (s then stands)."""
+        dropped: list = []
+
+        def _pairs(pairs):
+            d = {}
+            for k, v in pairs:
+                if k in d:
+                    # kept under its key, so a credential name still counts
+                    dropped.append({k: d[k]})
+                d[k] = v
+            return d
+
+        found: dict[str, int] = {}
+        try:
+            inner = json.loads(s, object_pairs_hook=_pairs)
+            if not isinstance(inner, (dict, list)):
+                return None
+            clean = _walk(inner, depth + 1, found)
+            # A duplicated key's earlier value is dropped by the parse; a
+            # secret in it still counts, and the rewrite below leaves it out.
+            for value in dropped:
+                _walk(value, depth + 1, found)
+            if not found:
+                return None
+            out = json.dumps(clean, ensure_ascii=True)
+        except (ValueError, RecursionError):
+            return None
+        # The text patterns over the rewrite: a new marker or the ASCII
+        # escapes can open the way for one.
+        out, counts = redact_text(out)
+        _merge(into, found)
+        _merge(into, counts)
+        return out
+
+    def _credential_leaf(value, depth: int, into: dict[str, int]):
         # Under a credential name. A value the allowlist spares is walked, and
         # goes after all when the walk hid a part of it.
-        clean = value if _is_credential_value(value) else _walk(value)
+        clean = value if _is_credential_value(value) else _walk(value, depth, into)
         if _is_credential_value(clean):
-            totals["credential-field"] = totals.get("credential-field", 0) + 1
+            into["credential-field"] = into.get("credential-field", 0) + 1
             return REPLACEMENT_FMT.format(kind="credential-field")
         return clean
 
-    def _walk(node):
+    def _walk(node, depth: int, into: dict[str, int]):
+        if depth:
+            walked[0] += 1
+            if walked[0] % _EMBEDDED_YIELD_EVERY == 0:
+                _maybe_yield()
         if isinstance(node, str):
-            clean, counts = redact_text(node)
-            _merge(counts)
-            return clean
+            return _string(node, depth, into)
         if isinstance(node, list):
             clean = []
-            before = None      # the string before, in its three forms
+            before = None      # the string before, in its four forms
             for item in node:
                 if not isinstance(item, str):
                     before = None
-                    clean.append(_walk(item))
+                    clean.append(_walk(item, depth, into))
                     continue
-                full = _walk(item)
-                # Only a string with a key's END line can differ in between.
-                base = _redact_base(item)[0] if _KEY_END_RE.search(item) else full
+                full = _walk(item, depth, into)
+                # Before the escaped and embedded steps, then before the key
+                # tail step (only a string with an END line can differ there).
+                plain = _redact_plain(item)[0] if full != item else full
+                base = _redact_base(item)[0] if _KEY_END_RE.search(item) else plain
                 kind = None
                 if before:
                     pair = len(node) == 2
                     kind = (_neighbour_kind(before[1], base, pair)
-                            or _neighbour_kind(before[2], full, pair)
-                            or _neighbour_kind(before[0], full, pair))
-                before = (item, base, full)
+                            or _neighbour_kind(before[2], plain, pair)
+                            or _neighbour_kind(before[0], plain, pair)
+                            or _neighbour_kind(before[3], full, pair))
+                before = (item, base, plain, full)
                 if kind:
-                    _merge({kind: 1})
+                    _merge(into, {kind: 1})
                     full = REPLACEMENT_FMT.format(kind=kind)
                 clean.append(full)
             return clean
@@ -760,7 +890,7 @@ def redact_obj(obj):
             out: dict = {}
             record = _names_credential(node)
             for key, value in node.items():
-                new_key = _walk(key) if isinstance(key, str) else key
+                new_key = _walk(key, depth, into) if isinstance(key, str) else key
                 if new_key in out:
                     n = 2
                     while f"{new_key}#{n}" in out:
@@ -770,17 +900,17 @@ def redact_obj(obj):
                         and isinstance(value, list)):
                     # v4.26.1: a list under a credential name (Node gives
                     # set-cookie as an array) -- each scalar element goes.
-                    out[new_key] = [_credential_leaf(item) for item in value]
+                    out[new_key] = [_credential_leaf(item, depth, into) for item in value]
                     continue
                 if (isinstance(key, str)
                         and (_CREDENTIAL_KEY_RE.fullmatch(key)
                              or record and key.lower() == "value")):
                     # v4.25.3 (inspection #1): the key names a credential,
                     # so the value goes whatever its shape.
-                    out[new_key] = _credential_leaf(value)
+                    out[new_key] = _credential_leaf(value, depth, into)
                     continue
-                out[new_key] = _walk(value)
+                out[new_key] = _walk(value, depth, into)
             return out
         return node
 
-    return _walk(obj), totals
+    return _walk(obj, 0, totals), totals

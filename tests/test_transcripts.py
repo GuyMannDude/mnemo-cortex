@@ -724,3 +724,47 @@ def test_reprocess_refuses_read_only_agent(tmp_path):
         from agentb.server import create_app
         with TestClient(create_app(cfg)) as c:
             assert c.post("/transcripts/reprocess", params={"agent_id": "ro"}).status_code == 403
+
+
+
+# -------------------------------------------------------------------------
+#  REDACTION_VERSION 8: a secret two JSON levels deep in a tool output
+# -------------------------------------------------------------------------
+
+_NESTED_SECRET = "Qm7vTz" + "Lp4wXk" + "9Rb2N"          # invented, no prefix
+
+
+def _level2_lines(sid: str = SID) -> list[str]:
+    base = {"sessionId": sid, "timestamp": "2026-09-22T12:00:00.000Z", "type": "user"}
+    dirty = json.dumps({"stdout": json.dumps({"user": "ops", "password": _NESTED_SECRET})})
+    calm = '{"stdout":  "{\\"user\\": \\"ops\\"}", "z" : 1}'
+    return [
+        _line({**base, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": calm}]}}),
+        _line({**base, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t2", "content": dirty}]}}),
+    ]
+
+
+def test_m1_parse_transcript_level2_secret_redacted_clean_sibling_byte_exact():
+    lines = _level2_lines()
+    p = parse_transcript(("\n".join(lines) + "\n").encode())
+    assert p.lines[0] == lines[0]                       # clean sibling, byte-exact
+    assert _NESTED_SECRET not in p.lines[1]
+    json.loads(p.lines[1])
+    assert dict(p.redactions) == {"credential-field": 1}
+    assert all(_NESTED_SECRET not in (t.text or "") for t in p.turns)
+
+
+def test_m8_reprocess_rescrubs_a_v7_archive_level2_secret(tmp_path):
+    assert REDACTION_VERSION == 12
+    arc = TranscriptArchive(tmp_path, "cc")
+    arc.upload(SID, specimen(), "cc", "igor")
+    _age_to_v1(arc, SID, specimen_lines()[:2] + _level2_lines())
+    m = json.loads((arc.dir / f"{SID}.manifest.json").read_text(encoding="utf-8"))
+    m["redaction_version"] = 7
+    (arc.dir / f"{SID}.manifest.json").write_text(json.dumps(m), encoding="utf-8")
+    rep = arc.reprocess_all()
+    assert rep["reprocessed"] == 1 and rep["new_redactions"] == 1
+    assert arc.manifest(SID)["reprocessed_from_version"] == 7
+    _assert_nowhere(arc, SID, _NESTED_SECRET)

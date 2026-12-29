@@ -69,7 +69,8 @@ SCHEMA_VERSION = 1
 # 9 = after 4.29.3 (a wrapped key's runs by place, offered from every prefix).
 # 10 = after 4.29.3 (a value known by the words before it: a flag, a header).
 # 11 = after 4.29.3 (the tail of a private key: an END line, no BEGIN line).
-REDACTION_VERSION = 11
+# 12 = after 4.29.3 (embedded JSON in string leaves, escaped credential fields).
+REDACTION_VERSION = 12
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);

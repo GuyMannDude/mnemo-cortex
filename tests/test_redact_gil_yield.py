@@ -164,3 +164,19 @@ def test_the_yield_is_sleep_zero(monkeypatch):
     t.start()
     t.join()
     assert slept == [0]
+
+
+
+def test_long_embedded_walk_hands_off_too(monkeypatch):
+    """REDACTION_VERSION 8: a string leaf holding a big JSON array of
+    numbers runs no redact_text call while it is walked, so the walk hands
+    the GIL over every _EMBEDDED_YIELD_EVERY nodes itself."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    yields = []
+    monkeypatch.setattr(redact, "_yield_gil", lambda: yields.append(1))
+    n = 50_000
+    leaf = json.dumps(list(range(n)))
+    t = threading.Thread(target=redact.redact_obj, args=({"content": leaf},))
+    t.start()
+    t.join()
+    assert len(yields) >= n // redact._EMBEDDED_YIELD_EVERY

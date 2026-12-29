@@ -1866,3 +1866,253 @@ def test_kt_counts_in_a_list():
     assert redact_text(f"[REDACTED:x]=abcdefgh\n{KT[0]}\n{KT_E}=ijklmnop")[1] == {"private-key": 1, "orphan-value": 2}
     three = ["go", "X-Api-Key", "abc123"]
     assert redact_obj(three) == (three, {})
+
+
+
+# -------------------------------------------------------------------------
+#  REDACTION_VERSION 8: embedded JSON in string leaves, escaped fields
+#  (snag-mnemo-redaction-misses-secret-two-json-levels-deep). Every secret
+#  here is invented and matches no vendor shape.
+# -------------------------------------------------------------------------
+
+_NESTED_SECRET = "Qm7vTz" + "Lp4wXk" + "9Rb2N"          # 17 chars, no prefix
+_BS = chr(92)
+
+
+def _embed(obj, levels: int):
+    """obj as a string leaf `levels` strings deep: level 1 is json.dumps(obj),
+    each further level wraps the previous string in {"out": ...}."""
+    s = json.dumps(obj)
+    for _ in range(levels - 1):
+        s = json.dumps({"out": s})
+    return s
+
+
+def _escaped(snippet: str, levels: int) -> str:
+    """snippet as it reads inside `levels` JSON string encodings."""
+    for _ in range(levels):
+        snippet = json.dumps(snippet)[1:-1]
+    return snippet
+
+
+@pytest.mark.parametrize("levels", [1, 2, 3])
+@pytest.mark.parametrize("value,n", [
+    (_NESTED_SECRET, 1),
+    (48213977, 1),
+    ([_NESTED_SECRET, 48213977], 2),
+])
+def test_m1_embedded_json_credential_key_redacted(levels, value, n):
+    leaf = _embed({"password": value}, levels)
+    clean, counts = redact_obj({"type": "tool_result", "content": leaf})
+    blob = json.dumps(clean)
+    assert _NESTED_SECRET not in blob and "48213977" not in blob
+    assert counts == {"credential-field": n}
+    assert "[REDACTED:credential-field]" in blob
+
+
+@pytest.mark.parametrize("levels", [4, 5, 6, 7, 9])
+def test_m1_deeper_levels_and_past_the_cap(levels):
+    """Up to the cap the walk finds it; past it the escaped field pattern."""
+    clean, counts = redact_obj({"content": _embed({"password": _NESTED_SECRET}, levels)})
+    assert _NESTED_SECRET not in json.dumps(clean)
+    assert counts == {"credential-field": 1}
+
+
+def test_m1_embedded_array_leaf():
+    leaf = json.dumps([{"name": "db", "secret": _NESTED_SECRET}])
+    clean, counts = redact_obj({"content": _embed({"rows": leaf}, 1)})
+    assert _NESTED_SECRET not in json.dumps(clean)
+    assert counts == {"credential-field": 1}
+
+
+@pytest.mark.parametrize("levels", [1, 2, 3])
+def test_m2_secret_as_key_and_text_pattern_inside_embedded_json(levels):
+    inner = {"DEMO_TOKEN=" + _NESTED_SECRET: 1, "cmd": "export DEMO_TOKEN=" + _NESTED_SECRET}
+    _, top_counts = redact_obj(inner)
+    clean, counts = redact_obj({"content": _embed(inner, levels)})
+    assert _NESTED_SECRET not in json.dumps(clean)
+    assert top_counts and counts == top_counts     # same kinds, same count as at top level
+
+
+@pytest.mark.parametrize("levels", [1, 2, 3])
+def test_m3_redact_text_escaped_field_in_prose(levels):
+    snippet = _escaped(json.dumps({"user": "ops", "password": _NESTED_SECRET}), levels)
+    text = "the tool printed " + snippet + " and exited 0"
+    clean, counts = redact_text(text)
+    assert _NESTED_SECRET not in clean
+    assert counts == {"credential-field": 1}
+    assert clean == text.replace(_NESTED_SECRET, "[REDACTED:credential-field]")
+
+
+def test_m3_redact_text_escaped_field_as_one_line_among_output_lines():
+    line = _escaped(json.dumps({"stage": "auth", "api_key": _NESTED_SECRET}), 2)
+    text = "step 1 ok\n" + line + "\nstep 3 ok"
+    clean, counts = redact_text(text)
+    assert _NESTED_SECRET not in clean and counts == {"credential-field": 1}
+    assert clean.startswith("step 1 ok\n") and clean.endswith("\nstep 3 ok")
+
+
+def test_m3_escaped_value_holding_an_escaped_quote_goes_whole():
+    snippet = _escaped(json.dumps({"password": 'ab"' + _NESTED_SECRET}), 2)
+    clean, counts = redact_text("x " + snippet)
+    assert _NESTED_SECRET not in clean and counts == {"credential-field": 1}
+
+
+def test_m3_escaped_quoted_assignment_two_levels_down():
+    snippet = _escaped('password = "' + "Hq4mZ1" + '"', 2)    # 6-char floor
+    clean, counts = redact_text("code: " + snippet)
+    assert "Hq4mZ1" not in clean and counts == {"credential-assignment": 1}
+
+
+@pytest.mark.parametrize("leaf", [
+    '{"a":1,  "b" : [true, null],"z":"' + _BS + 'u00e9' + _BS + '/x"}',
+    '{\n  "zeta": "last",\n  "alpha": {"note": "the token count is 5"}\n}\n',
+    _embed({"out": "clean", "list": [1, 2.50, "y"]}, 2),
+    '[{"password": ""}, {"secret": null}]',
+])
+def test_m5_clean_embedded_json_leaf_byte_identical(leaf):
+    obj = {"content": leaf, "nested": [leaf, {"k": leaf}]}
+    clean, counts = redact_obj(obj)
+    assert counts == {}
+    assert clean == obj
+    assert json.dumps(clean) == json.dumps(obj)
+
+
+def test_m5_only_a_redacted_leaf_is_rewritten():
+    dirty = _embed({"password": _NESTED_SECRET, "keep": "é"}, 2)
+    clean_leaf = '{"a":  1}'
+    clean, counts = redact_obj({"d": dirty, "c": clean_leaf})
+    assert clean["c"] == clean_leaf
+    inner = json.loads(json.loads(clean["d"])["out"])
+    assert inner == {"password": "[REDACTED:credential-field]", "keep": "é"}
+
+
+def test_m6_one_secret_at_level_2_counts_once():
+    clean, counts = redact_obj({"content": _embed({"password": _NESTED_SECRET}, 2)})
+    assert counts == {"credential-field": 1}
+
+
+def test_m7_big_brace_leaf_that_is_not_json():
+    leaf = "{" + "a" * (5 * 1024 * 1024) + " not json }"
+    clean, counts = redact_obj({"content": leaf})
+    assert clean["content"] == leaf and counts == {}
+
+
+def test_m7_strings_far_past_the_cap_fall_back_to_text():
+    """60 levels of strings inside strings cannot be built (each level
+    doubles the backslashes: 2**59 before a quote), so 16 stands in for
+    "far past the cap": 65535 backslashes before each quote."""
+    clean, counts = redact_obj({"content": _embed({"password": _NESTED_SECRET}, 16)})
+    assert _NESTED_SECRET not in json.dumps(clean)
+    assert counts == {"credential-field": 1}
+
+
+def test_m7_deep_containers_inside_a_leaf():
+    deep60 = "[" * 60 + json.dumps({"password": _NESTED_SECRET}) + "]" * 60
+    clean, counts = redact_obj({"content": deep60})
+    assert _NESTED_SECRET not in json.dumps(clean) and counts == {"credential-field": 1}
+    for depth in (900, 5000, 200000):          # walk limit, parse limit, far past
+        leaf = "[" * depth + '"x"' + "]" * depth
+        clean, counts = redact_obj({"content": leaf})
+        assert clean["content"] == leaf and counts == {}
+        leaf = "[" * depth + json.dumps({"password": _NESTED_SECRET}) + "]" * depth
+        clean, counts = redact_obj({"content": leaf})
+        assert _NESTED_SECRET not in json.dumps(clean)
+
+
+def test_m7_duplicated_key_in_embedded_json():
+    """json.loads keeps the last copy of a duplicated key. The dropped copy
+    is walked under its own key: a secret in it counts, and the rewrite
+    leaves it out. With nothing found the leaf stays as it was."""
+    leaf = '{"password": "' + _NESTED_SECRET + '", "password": "Zz9xYy8w"}'
+    clean, counts = redact_obj({"content": leaf})
+    assert _NESTED_SECRET not in json.dumps(clean) and "Zz9xYy8w" not in json.dumps(clean)
+    assert counts == {"credential-field": 2}
+    leaf = json.dumps({"out": json.dumps({"password": _NESTED_SECRET})})[:-1] + ', "out": "calm"}'
+    clean, counts = redact_obj({"content": leaf})
+    assert _NESTED_SECRET not in json.dumps(clean) and counts == {"credential-field": 1}
+    assert json.loads(clean["content"]) == {"out": "calm"}
+    harmless = '{"a": "one", "a": "two"}'
+    assert redact_obj({"content": harmless}) == ({"content": harmless}, {})
+
+
+def test_m7_escaped_field_scan_stays_linear():
+    import time
+    for text in (_BS * 200000 + '"',
+                 (_BS + '"password' + _BS + '": ' + _BS + '"') * 20000,
+                 _BS * 3 + '"password' + _BS * 3 + '": ' + _BS * 3 + '"' + ("a" + _BS * 2) * 100000):
+        t0 = time.monotonic()
+        redact_text(text)
+        assert time.monotonic() - t0 < 5.0
+
+
+@pytest.mark.parametrize("levels", [1, 2, 3])
+@pytest.mark.parametrize("tail", ["", "\nexit 0", _BS + "nexit 0"])
+def test_m3_escaped_value_ending_in_a_backslash(levels, tail):
+    """Review of the v8 diff: a value ending in a backslash puts escaped
+    backslashes before the closing quote; it must still close there."""
+    snippet = _escaped(json.dumps({"user": "ops", "password": _NESTED_SECRET + _BS}), levels)
+    clean, counts = redact_text("out: " + snippet + tail)
+    assert _NESTED_SECRET not in clean and counts == {"credential-field": 1}
+    assert clean.endswith(tail)
+
+
+def test_m7_escaped_field_growing_runs_stays_fast():
+    """Review of the v8 diff: openings whose backslash runs grow by one,
+    then a long tail with no quote, took 22 s before the parity rule."""
+    import time
+    text = "".join(_BS * k + '"password' + _BS * k + '": ' + _BS * k + '"'
+                   for k in range(1, 401)) + "a" * 1_000_000
+    t0 = time.monotonic()
+    redact_text(text)
+    assert time.monotonic() - t0 < 5.0
+
+
+# Embedded-JSON descent (REDACTION_VERSION 8): three pins owed from the
+# review of 1f87ddf, each red under its mutant.
+
+def test_embedded_rewrite_runs_text_patterns_over_the_rewrite():
+    # The walk keeps a path-shaped value under a credential name (the
+    # allowlist's word class is Unicode); the ASCII re-encode escapes its
+    # letters, and only the text patterns over the rewrite see the field.
+    from agentb.redact import redact_obj
+    leaf = json.dumps({"password": "hunter2-orchard", "passphrase": "/Gr\u00fc\u00dfe/Fenster42"},
+                      ensure_ascii=False)
+    clean, counts = redact_obj({"o": leaf})
+    assert "Fenster42" not in clean["o"] and "hunter2-orchard" not in clean["o"]
+    assert json.loads(clean["o"]) == {"password": "[REDACTED:credential-field]",
+                                      "passphrase": "[REDACTED:credential-field]"}
+    assert counts == {"credential-field": 2}
+
+
+def _nest(levels):
+    s = json.dumps({"password": "hunter2-deep"}, separators=(",", ":"))
+    for _ in range(levels - 1):
+        s = json.dumps({"o": s}, separators=(",", ":"))
+    return {"o": s}
+
+
+def _innermost(clean, levels):
+    s = clean["o"]
+    for _ in range(levels - 1):
+        s = json.loads(s)["o"]
+    return s
+
+
+def test_embedded_depth_cap_is_six():
+    from agentb.redact import redact_obj
+    # Level 6: still walked as an object, so re-serialized (spaced).
+    six = _innermost(redact_obj(_nest(6))[0], 6)
+    assert six == json.dumps({"password": "[REDACTED:credential-field]"})
+    # Level 7: past the cap, the text patterns edit it in place (compact).
+    seven = _innermost(redact_obj(_nest(7))[0], 7)
+    assert seven == '{"password":"[REDACTED:credential-field]"}'
+
+
+def test_embedded_rewrite_keeps_ascii_escapes_for_lone_surrogates():
+    from agentb.redact import redact_obj
+    leaf = '{"password": "hunter2-lone", "note": "\\ud800"}'
+    clean, _ = redact_obj({"o": leaf})
+    clean["o"].encode("utf-8")           # no lone surrogate in the output
+    assert json.loads(clean["o"]) == {"password": "[REDACTED:credential-field]",
+                                      "note": "\ud800"}
