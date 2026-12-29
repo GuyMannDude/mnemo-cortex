@@ -2295,6 +2295,7 @@ def _embedded_count_rows():
         o = inner
         for i in range(n): o = {"out": json.dumps(o)}
         o["note"] = KEEP; return o
+    CAP = json.loads(nestn({"password": N}, 7)["out"])        # an object whose "out" string runs past the cap
     rows = [   # name, input, hide
      ("r10 two secret keys in one object, one level", {"o": TWO}, [S, S2]),
      ("r10 two secret keys in one object, two levels", {"o": c({"n": TWO})}, [S, S2]),
@@ -2310,6 +2311,8 @@ def _embedded_count_rows():
      ("r10 a leaf with a marker beside a leaf with a plain hit", {"a": ONE, "b": c({"password": S})}, [K, S]),
      ("r10 the leaf is the top of a list", [ONE, KEEP], [K]),
      ("r10 the input is the leaf", ONE, [K]),
+     ("r10 a marker past the cap beside a new one, one string", {"o": c(dict(CAP, stdout=CLIP(K)))}, [N, K]),
+     ("r10 a marker past the cap beside two new ones, one string", {"o": c(dict(CAP, a=CLIP(K), b=CLIP(K2)))}, [N, K, K2]),
      # guards: counted on the base already, or nothing to count
      ("r10 guard: past the cap, counted once", nestn({"password": N}, 7), [N]),
      ("r10 guard: a number too long to read, counted once", {"o": '{"password":%d,"n":%s}' % (N, "9" * 5000)}, [N]),
