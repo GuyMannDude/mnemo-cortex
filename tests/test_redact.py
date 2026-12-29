@@ -1756,9 +1756,9 @@ _T = _j("\n")
     ("gt_mid_line", KT[0] + " > " + "c" * 20 + "\n" + KT_E, KT[0] + " > " + KT_M),
     ("dash_starts_text", "-ab9\n" + KT_E, "-" + KT_M), ("short_capital", "abCd\n" + KT_E, KT_M), ("short_digit", "ab9\n" + KT_E, KT_M),
     ("plain_word_inside", KT[0] + "\nthen\n" + KT[1] + "\n" + KT_E, KT[0] + "\nthen\n" + KT_M),
-    ("run_at_limit", "c" * 32768 + KT_E, KT_M),
+    pytest.param("run_at_limit", "c" * 32768 + KT_E, KT_M, id="run_at_limit"),
     # stay as they are
-    ("run_over_limit", "c" * 32769 + KT_E, None), ("word_then_marker", "abcde [REDACTED:github]\n" + KT_E, None),
+    pytest.param("run_over_limit", "c" * 32769 + KT_E, None, id="run_over_limit"), ("word_then_marker", "abcde [REDACTED:github]\n" + KT_E, None),
     ("short_glued", "_ab9\n" + KT_E, None), ("bracket_first", "[ab" + "\n" + KT_E, None), ("bracket_glued", "[ab" + KT_E, None),
     ("run_15", "word: " + "c" * 15 + "\n" + KT_E, None), ("last_line_over_15", "ab " + "c" * 15 + "\nqq\n" + KT_E, None),
     ("end_alone", KT_E, None), ("end_after_prose", "Then we saw the end of it\n" + KT_E, None),
