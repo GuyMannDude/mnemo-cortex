@@ -33,7 +33,8 @@ from functools import partial
 # thread: tens of thousands of redact_text calls in a row. Without a
 # deliberate hand-off, every GIL request from the event loop waits out a
 # full switch interval (5 ms) for the worker to let go, about 19 of them per
-# /health call. So each redact_text call first releases the GIL on purpose.
+# /health call. So each redact_text call first releases the GIL on purpose
+# (short strings inside embedded JSON do not: see _EMBEDDED_YIELD_EVERY).
 # Measured on IGOR: yielding by elapsed time (every 0.2 to 1 ms) barely
 # helped, because the waiting thread often wakes too late to catch one
 # release; a release per call gives it enough chances. sleep(0), never a
@@ -642,7 +643,7 @@ def _redact_plain(text: str, hand_over: bool = True) -> tuple[str, dict[str, int
     return REPLACEMENT_FMT.format(kind="unsettled"), found
 
 
-def redact_text(text: str) -> tuple[str, dict[str, int]]:
+def redact_text(text: str, hand_over: bool = True) -> tuple[str, dict[str, int]]:
     """Redact secrets in `text`. Returns (clean_text, {kind: count}).
 
     _redact_plain to its end, then _ESCAPED_PATTERNS on its result, so they
@@ -650,10 +651,6 @@ def redact_text(text: str) -> tuple[str, dict[str, int]]:
     _MAX_RUNS changes, then the whole text becomes [REDACTED:unsettled]. A
     second call on a result returns that result and an empty dict.
     """
-    return _redact_text(text, True)
-
-
-def _redact_text(text: str, hand_over: bool) -> tuple[str, dict[str, int]]:
     if _TRIGGER_RE.search(text) is None:
         if text and hand_over:
             _maybe_yield()
@@ -668,6 +665,12 @@ def _redact_text(text: str, hand_over: bool) -> tuple[str, dict[str, int]]:
             found[kind] = found.get(kind, 0) + n
     found["unsettled"] = 1
     return REPLACEMENT_FMT.format(kind="unsettled"), found
+
+
+# What the walk calls for a string inside embedded JSON. The same function, not
+# a wrapper: one more call level would make a very deep nest reach Python's
+# recursion limit earlier, and _embedded then leaves the leaf unwalked.
+_redact_inner = redact_text
 
 
 def _settle(text: str, found: dict[str, int], places: list) -> str:
@@ -811,15 +814,12 @@ def redact_obj(obj):
     def _hands_over(s: str, depth: int) -> bool:
         return not depth or len(s) >= _EMBEDDED_YIELD_EVERY
 
-    def _text(s: str, depth: int) -> tuple[str, dict[str, int]]:
-        return _redact_text(s, _hands_over(s, depth)) if depth else redact_text(s)
-
     def _string(s: str, depth: int, into: dict[str, int]) -> str:
         # The text patterns first, on the string as given: they read escapes
         # that the parse below undoes. Then the walk of what it carries, on
         # their result, so it can only hide more. The top leaf repeats until
         # nothing changes; the levels inside repeat with it.
-        clean, counts = _text(s, depth)
+        clean, counts = _redact_inner(s, _hands_over(s, depth)) if depth else redact_text(s)
         _merge(into, counts)
         if depth >= _EMBEDDED_JSON_MAX_DEPTH:
             return clean
@@ -867,7 +867,7 @@ def redact_obj(obj):
             return None
         # The text patterns over the rewrite: a new marker or the ASCII
         # escapes can open the way for one.
-        out, counts = _text(out, depth)
+        out, counts = _redact_inner(out, _hands_over(out, depth)) if depth else redact_text(out)
         _merge(into, found)
         _merge(into, counts)
         return out
