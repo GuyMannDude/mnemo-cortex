@@ -3,8 +3,8 @@
 A big transcript upload is redacted in a worker thread. Without a
 deliberate hand-off every GIL request from the event loop waits out a full
 switch interval, so /health crawled during uploads. These tests pin the
-hand-off RATE (one per redact_text call off the loop, none on a loop
-thread) by spying on the yield point, with no timing assert, and pin that
+hand-off RATE (one to two per redact_text call off the loop, none on a
+loop thread) by spying on the yield point, with no timing assert, and pin that
 the redaction output did not change.
 
 #7637: the hand-off is OFF on Windows (it measured slower on the live
@@ -121,14 +121,15 @@ def _spy(monkeypatch):
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
-def test_walk_in_a_worker_thread_yields_once_per_redact_text_call(monkeypatch, platform):
+def test_walk_in_a_worker_thread_yields_at_least_once_per_redact_text_call(monkeypatch, platform):
     monkeypatch.setattr(sys, "platform", platform)
     yields, calls = _spy(monkeypatch)
     t = threading.Thread(target=parse_transcript, args=(_corpus(),))
     t.start()
     t.join()
     assert len(calls) > 100
-    assert len(yields) == len(calls)
+    # more than one per call: reruns after a hit, and the walk's own counter
+    assert len(calls) <= len(yields) <= 2 * len(calls)
 
 
 def test_walk_in_a_worker_thread_on_windows_never_yields(monkeypatch):
