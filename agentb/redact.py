@@ -459,6 +459,8 @@ _MAX_RUNS = 8
 
 def _apply_patterns(text: str, found: dict[str, int], patterns, places: list) -> str:
     for kind, pattern in patterns:
+        if pattern.search(text) is None:    # nothing to replace, count or carry
+            continue
         edits: list[tuple[int, int, int]] = []
         size = len(REPLACEMENT_FMT.format(kind=kind))
         if "val" in pattern.groupindex:
