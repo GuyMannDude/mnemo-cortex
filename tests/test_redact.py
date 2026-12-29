@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import time
 from unittest.mock import patch
 
@@ -2116,3 +2117,77 @@ def test_embedded_rewrite_keeps_ascii_escapes_for_lone_surrogates():
     clean["o"].encode("utf-8")           # no lone surrogate in the output
     assert json.loads(clean["o"]) == {"password": "[REDACTED:credential-field]",
                                       "note": "\ud800"}
+
+
+# The rulings on embedded JSON (REDACTION_VERSION 12): the depth cap, JSON that
+# cannot be read, duplicated keys, a JSON string read both ways. Each row: an
+# input, what must NOT be readable in the result, what must STAY readable.
+
+def _embedded_rulings():
+    S = "Zq7Lm2Vt9Xp4Wb8"; S2 = "otherPw99xQ"; N = 48151623
+    K = "Kx7Qm2Vt9Lp4Wz8Rb3Nc6Hd1"; KEEP = "harmless-sibling-71"
+    PEM = "-----BEGIN " + "PRIVATE KEY-----\n" + K + "\nJf5Gs8Ty2Uv7Xa4Eb9Mk3Pq6\nZr6Wn1Cd8Fh3Jl5Ot7Sv2Yb"
+    def nest(o, n, keep=False):
+        for i in range(n):
+            o = {"out": json.dumps(o)}
+            if keep and i == n - 1: o["note"] = KEEP
+        return o
+    def flat(y):
+        d = json.dumps(y)
+        while "\\\\" in d: d = d.replace("\\\\", "\\")
+        return d.replace("\\", "")
+    ROWS = []
+    def row(name, x, hide, keep=()): ROWS.append((name, x, [str(h) for h in hide], list(keep)))
+    # R-CAP: at the cap (6) a string that still is a JSON object or array becomes the marker whole.
+    for n in (6, 7):
+        row("cap number level %d" % n, nest({"password": N}, n, True), [N], [KEEP])
+        row("cap numlist level %d" % n, nest({"password": [N, N + 1]}, n, True), [N, N + 1], [KEEP])
+        row("cap string level %d" % n, nest({"password": S}, n, True), [S], [KEEP])
+    row("cap harmless level 6 stays", nest({"colour": "teal-" + KEEP}, 6), [], [KEEP])
+    row("cap bigint+number level 7", nest(json.loads('{"o":"x"}') | {"o": '{"n":%s,"password":%d}' % ("7" * 5000, N)}, 6, True), [N], [KEEP])
+    # R-EXIT: JSON that cannot be read (a number too long, too deep) becomes the marker; text that is no JSON stands.
+    row("bigint + number pw", {"o": '{"n":%s,"password":%d}' % ("7" * 5000, N), "note": KEEP}, [N], [KEEP])
+    row("3000 arrays deep + number pw", {"o": "[" * 3000 + '{"password":%d}' % N + "]" * 3000, "note": KEEP}, [N], [KEEP])
+    row("not JSON stands", {"o": "{not json at all " + KEEP + "}"}, [], [KEEP])
+    # R-DUP: a duplicated key's dropped value is read as its key's value in its own object.
+    row("dup A name,value(secret),value(null)", {"o": '{"name":"password","value":"%s","value":null,"note":"%s"}' % (S, KEEP)}, [S], [])
+    row("dup B name(password),name(x),value", {"o": '{"name":"password","name":"x","value":"%s"}' % S}, [S], [])
+    row("dup C password(secret),password(null)", {"o": '{"password":"%s","password":null}' % S}, [S], [])
+    row("dup D number,null", {"o": '{"password":%d,"password":null}' % N}, [N], [])
+    row("dup E + other hit", {"o": '[{"name":"password","value":"%s","value":null},{"password":"%s"},{"note":"%s"}]' % (S, S2, KEEP)}, [S, S2], [KEEP])
+    row("dup F harmless dup stands", {"o": '{"a":"%s","a":"second"}' % KEEP}, [], [KEEP])
+    row("dup G value(secret),value(null), name AFTER", {"o": '{"value":"%s","value":null,"key":"API_TOKEN"}' % S}, [S], [])
+    # R-BOTH: what either reading hides is hidden.
+    for n in (2, 3):
+        row("clipped key nested %d" % n, nest({"out": PEM, "note": KEEP}, n), [K], [KEEP])
+    row("Cookie..Bearer list in a leaf", {"c": json.dumps(["Cookie: a=b Bearer", K, KEEP])}, [K], [KEEP])
+    row("Cookie..Bearer list two levels", nest({"c": json.dumps(["Cookie: a=b Bearer", K]), "note": KEEP}, 1), [K], [KEEP])
+    row("flag list in a leaf after a text hit", {"c": json.dumps([{"password": S2}, ["--token", S], KEEP])}, [S, S2], [KEEP])
+    # both readings change ONE string, each hides a part the other shows: the string goes (M11)
+    U = "Qw3"; UESC = "".join("\\u%04x" % ord(ch) for ch in U)
+    row("one string, two readings, each hides a part", nest({"out": "see http://u:" + UESC + "@h.example then " + PEM, "note": KEEP}, 2), [K, "u:" + U + "@"], [KEEP])
+    # S697, reduced from pool case 9698: reading 1 hides the token (its value ends at the backslash of \/), reading 2 does not
+    # (decoded, the value runs on into ${API_KEY}); both change the string because of the second hit. GREEN on the base: a guard.
+    row("slash-escape token + second hit in one string (M11)", {"o": '{"name": ["--token=%s\\/x${API_KEY} and password=%s end"], "note": "%s"}' % (S, S2, KEEP)}, [S, S2], [KEEP])
+    row("cap harmless level 7 goes whole",nest({"colour": "teal-inner-83"}, 7, True), ["teal-inner-83"], [KEEP])
+    # leak B kinds (the walk must not write decoded text back over what the raw text hid)
+    row("leak B slash path", {"o": '{"password":"\\/x\\/y%s","token":"%s","note":"%s"}' % ("Qw3", S, KEEP)}, [S], [KEEP])
+    # controls: must pass on every tree that has the embedded fix
+    row("control level 2 string", nest({"password": S}, 2, True), [S], [KEEP])
+    row("control level 5 number", nest({"password": N}, 5, True), [N], [KEEP])
+    return ROWS, flat
+
+
+_EMB_ROWS, _emb_flat = _embedded_rulings()
+
+
+@pytest.mark.parametrize("x, hide, keep", [
+    pytest.param(x, hide, keep, id=re.sub("[^A-Za-z0-9]+", "-", name).strip("-"))
+    for name, x, hide, keep in _EMB_ROWS])
+def test_embedded_rulings_row(x, hide, keep):
+    y, _ = redact_obj(x)
+    z, second = redact_obj(y)
+    shown = _emb_flat(y)
+    assert [h for h in hide if h in shown] == []
+    assert [k for k in keep if k not in shown] == []
+    assert z == y and not second
