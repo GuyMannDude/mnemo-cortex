@@ -566,8 +566,9 @@ def _redact_key_tails(text: str, found: dict[str, int]) -> str:
     return "".join(out)
 
 
-def _redact_base(text: str) -> tuple[str, dict[str, int]]:
+def _redact_base(text: str, hand_over: bool = True) -> tuple[str, dict[str, int]]:
     """Everything but the key tail step. Returns (clean_text, {kind: count}).
+    hand_over: whether each run hands the GIL over (no effect on the result).
 
     _settle runs the patterns until nothing changes. Then what still stands of
     a wrapped key noted in the input (carried by place), or found in the
@@ -582,7 +583,8 @@ def _redact_base(text: str) -> tuple[str, dict[str, int]]:
     if not text:
         return text, {}
     found: dict[str, int] = {}
-    _maybe_yield()
+    if hand_over:
+        _maybe_yield()
     places = _find_places(text)
     for _ in range(_MAX_RUNS + 1):
         text = _settle(text, found, places)
@@ -601,7 +603,7 @@ def _redact_base(text: str) -> tuple[str, dict[str, int]]:
     return REPLACEMENT_FMT.format(kind="unsettled"), found
 
 
-def _redact_plain(text: str) -> tuple[str, dict[str, int]]:
+def _redact_plain(text: str, hand_over: bool = True) -> tuple[str, dict[str, int]]:
     """Everything but _ESCAPED_PATTERNS. Returns (clean_text, {kind: count}).
 
     _redact_base to its end, then the key tail step on its result. A new
@@ -610,12 +612,12 @@ def _redact_plain(text: str) -> tuple[str, dict[str, int]]:
     [REDACTED:unsettled]. A second call on a result returns that result and
     an empty dict.
     """
-    text, found = _redact_base(text)
+    text, found = _redact_base(text, hand_over)
     for _ in range(_MAX_RUNS + 1):
         tailed = _redact_key_tails(text, found)
         if tailed == text:
             return text, found
-        text, more = _redact_base(tailed)
+        text, more = _redact_base(tailed, hand_over)
         for kind, n in more.items():
             found[kind] = found.get(kind, 0) + n
     found["unsettled"] = 1
@@ -630,12 +632,16 @@ def redact_text(text: str) -> tuple[str, dict[str, int]]:
     _MAX_RUNS changes, then the whole text becomes [REDACTED:unsettled]. A
     second call on a result returns that result and an empty dict.
     """
-    text, found = _redact_plain(text)
+    return _redact_text(text, True)
+
+
+def _redact_text(text: str, hand_over: bool) -> tuple[str, dict[str, int]]:
+    text, found = _redact_plain(text, hand_over)
     for _ in range(_MAX_RUNS + 1):
         opened = _apply_patterns(text, found, _ESCAPED_PATTERNS, [])
         if opened == text:
             return text, found
-        text, more = _redact_plain(opened)
+        text, more = _redact_plain(opened, hand_over)
         for kind, n in more.items():
             found[kind] = found.get(kind, 0) + n
     found["unsettled"] = 1
@@ -756,8 +762,9 @@ def _names_credential(node: dict) -> bool:
 # (and for any leaf that does not parse) the text patterns still run,
 # including the escaped field form above.
 _EMBEDDED_JSON_MAX_DEPTH = 6
-# Nodes walked inside embedded JSON between GIL hand-offs: a big array of
-# numbers runs no redact_text call, so it would never hand over otherwise.
+# Nodes walked inside embedded JSON between GIL hand-offs. A string in there
+# hands over by itself only at this many characters or more: one hand-off per
+# short string cost more than all the patterns.
 _EMBEDDED_YIELD_EVERY = 4096
 
 
@@ -779,12 +786,18 @@ def redact_obj(obj):
         for k, v in counts.items():
             into[k] = into.get(k, 0) + v
 
+    def _hands_over(s: str, depth: int) -> bool:
+        return not depth or len(s) >= _EMBEDDED_YIELD_EVERY
+
+    def _text(s: str, depth: int) -> tuple[str, dict[str, int]]:
+        return _redact_text(s, _hands_over(s, depth)) if depth else redact_text(s)
+
     def _string(s: str, depth: int, into: dict[str, int]) -> str:
         # The text patterns first, on the string as given: they read escapes
         # that the parse below undoes. Then the walk of what it carries, on
         # their result, so it can only hide more. The top leaf repeats until
         # nothing changes; the levels inside repeat with it.
-        clean, counts = redact_text(s)
+        clean, counts = _text(s, depth)
         _merge(into, counts)
         if depth >= _EMBEDDED_JSON_MAX_DEPTH:
             return clean
@@ -832,7 +845,7 @@ def redact_obj(obj):
             return None
         # The text patterns over the rewrite: a new marker or the ASCII
         # escapes can open the way for one.
-        out, counts = redact_text(out)
+        out, counts = _text(out, depth)
         _merge(into, found)
         _merge(into, counts)
         return out
@@ -864,8 +877,9 @@ def redact_obj(obj):
                 full = _walk(item, depth, into)
                 # Before the escaped and embedded steps, then before the key
                 # tail step (only a string with an END line can differ there).
-                plain = _redact_plain(item)[0] if full != item else full
-                base = _redact_base(item)[0] if _KEY_END_RE.search(item) else plain
+                over = _hands_over(item, depth)
+                plain = _redact_plain(item, over)[0] if full != item else full
+                base = _redact_base(item, over)[0] if _KEY_END_RE.search(item) else plain
                 kind = None
                 if before:
                     pair = len(node) == 2
