@@ -2279,3 +2279,60 @@ def test_embedded_reading_one_text_stands(x, exact, counts):
     assert dict(first) == counts
     z, second = redact_obj(y)
     assert z == y and dict(second) == {}
+
+
+# R10: every [REDACTED:unsettled] marker a call adds is counted under `unsettled`. On these rows it is counted
+# exactly as often as the result holds more markers than the input, and with no gain there is no such key.
+
+def _embedded_count_rows():
+    S = "Zq7Lm2Vt9Xp4Wb8"; S2 = "otherPw99xQ"; N = 48151623; KEEP = "harmless-sibling-71"; MARK = "[REDACTED:unsettled]"
+    K = "Kx7Qm2Vt9Lp4Wz8Rb3Nc6Hd1"; K2 = "Jf5Gs8Ty2Uv7Xa4Eb9Mk3Pq6"; K3 = "Zr6Wn1Cd8Fh3Jl5Ot7Sv2Yb9"
+    c = lambda v: json.dumps(v, separators=(",", ":"))
+    TWO = c({"password=" + S: 1, "password=" + S2: 2, "note": KEEP})                 # two different secret keys in one object
+    CLIP = lambda k: "-----BEGIN " + "PRIVATE KEY-----\\n" + k                       # a clipped key behind a literal backslash-n
+    ONE = c({"stdout": CLIP(K)})
+    def nestn(inner, n):
+        o = inner
+        for i in range(n): o = {"out": json.dumps(o)}
+        o["note"] = KEEP; return o
+    rows = [   # name, input, hide
+     ("r10 two secret keys in one object, one level", {"o": TWO}, [S, S2]),
+     ("r10 two secret keys in one object, two levels", {"o": c({"n": TWO})}, [S, S2]),
+     ("r10 clipped key, one level", {"o": ONE}, [K]),
+     ("r10 clipped key, two levels", {"o": c({"n": ONE})}, [K]),
+     ("r10 clipped key, in a list", {"o": c([ONE, 1])}, [K]),
+     ("r10 two markers in one leaf", {"o": c({"a": CLIP(K), "b": CLIP(K2)})}, [K, K2]),
+     ("r10 three markers in one leaf", {"o": c({"a": CLIP(K), "b": CLIP(K2), "n": c({"d": CLIP(K3)})})}, [K, K2, K3]),
+     ("r10 a marker in the input beside a new one", {"o": c({"note": "seen " + MARK, "stdout": CLIP(K)})}, [K]),
+     ("r10 a marker in the input beside two new ones", {"o": c({"note": "seen " + MARK, "a": CLIP(K), "b": CLIP(K2)})}, [K, K2]),
+     ("r10 three leaves, one marker each", {"a": ONE, "b": c({"stderr": CLIP(K2)}), "c": [c({"d": CLIP(K3)})]}, [K, K2, K3]),
+     ("r10 two leaves, one marker each", {"a": ONE, "b": c({"stderr": CLIP(K2)})}, [K, K2]),
+     ("r10 a leaf with a marker beside a leaf with a plain hit", {"a": ONE, "b": c({"password": S})}, [K, S]),
+     ("r10 the leaf is the top of a list", [ONE, KEEP], [K]),
+     ("r10 the input is the leaf", ONE, [K]),
+     # guards: counted on the base already, or nothing to count
+     ("r10 guard: past the cap, counted once", nestn({"password": N}, 7), [N]),
+     ("r10 guard: a number too long to read, counted once", {"o": '{"password":%d,"n":%s}' % (N, "9" * 5000)}, [N]),
+     ("r10 guard: a plain hit writes no marker and no unsettled", {"o": c({"password": S, "note": KEEP})}, [S]),
+     ("r10 guard: a marker in the input alone is not counted", {"o": c({"note": "seen " + MARK, "password": S})}, [S]),
+     ("r10 guard: nothing hidden, nothing counted", {"o": c({"note": "seen " + MARK, "n": 1})}, []),
+    ]
+    return [(name, x, [str(h) for h in hide]) for name, x, hide in rows]
+
+
+@pytest.mark.parametrize("x, hide", [
+    pytest.param(x, hide, id=re.sub("[^A-Za-z0-9]+", "-", name).strip("-"))
+    for name, x, hide in _embedded_count_rows()])
+def test_embedded_unsettled_is_counted(x, hide):
+    def marks(o):
+        if isinstance(o, dict): return sum(marks(k) + marks(v) for k, v in o.items())
+        if isinstance(o, list): return sum(marks(v) for v in o)
+        return o.count("[REDACTED:unsettled]") if isinstance(o, str) else 0
+    y, first = redact_obj(x)
+    z, second = redact_obj(y)
+    shown = _emb_views(y)
+    assert [h for h in hide if h in shown] == []
+    gain = marks(y) - marks(x)
+    assert first.get("unsettled", 0) == gain
+    assert ("unsettled" in first) == (gain > 0)
+    assert z == y and not second
