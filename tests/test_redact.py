@@ -2582,3 +2582,59 @@ def test_embedded_whole_markers_per_node_steps(x, hide, path, marker):
     for name, x, kind, n in _embedded_whole_marker_rows_fourth()[2]])
 def test_embedded_whole_markers_count_more(x, kind, n):
     test_embedded_whole_markers_count(x, kind, n)
+
+
+# R12 and R13: when an embedded string is read both ways, what reading 2 may put in, and a rewrite that is no JSON any
+# more. The first list is (name, input, hide), the second (name, input, want). Made-up values only.
+
+def _embedded_shifted_rows():
+    Z = "Zq7Kd93Lmx"; KEY = "MIIEvQIBADANBgkqhkiG" + "9w0BAQEFAASC"; U = "[REDACTED:unsettled]"
+    A, B, E = "password\\u003d'aaaaaa", "' ", "' done"
+    LIST = '["%s",["%s","xx://u:pa","%s@h","%s"],"x","%s"]' % (A, B, Z, A, B)
+    DICT = '{"a":"%s","i":{"q":"%s","u":"xx://u:pa","k":"%s@h","z":"%s"},"x":"x","y":"%s"}' % (A, B, Z, A, B)
+    PEM = ["export password='abc", [E, "-----BEGIN PRIVATE " + "KEY-----", KEY, "-----END PRIVATE " + "KEY-----", "export password='abc"], "c", "x", E]
+    SHIFT = [
+     ("r12 a list flattened into its neighbour", {"o": LIST}, [Z]),
+     ("r12 the same as a bare string", LIST, [Z]),
+     ("r12 the node reading 1 left is a number", {"o": LIST.replace('"x"', "7")}, [Z]),
+     ("r12 the node reading 1 left is a list", {"o": LIST.replace('"x"', "[7]")}, [Z]),
+     ("r12 an object flattened into its neighbour", {"o": DICT}, [Z]),
+     ("r12 an object, the node reading 1 left is a number", {"o": DICT.replace('"x":"x"', '"x":3')}, [Z]),
+     ("r12 one string deeper", {"o": json.dumps({"r": LIST})}, [Z]),
+     ("r12 the quotes are escapes too", {"o": LIST.replace("'", "\\u0027")}, [Z]),
+     ("r12 a pretty printed private key as a list of lines", {"o": json.dumps(PEM, indent=1)}, [KEY]),
+    ]
+    COUNTS = {"password=": 12, "token=": 3}
+    WHOLE = [
+     ("r13 the smallest", {"o": '["token=",10,"x",{"token":1}]'}, {"o": U}),
+     ("r13 search counts beside a number under a credential name, pretty printed", {"o": json.dumps({"counts": COUNTS, "config": {"password": 8812345}}, indent=2)}, {"o": U}),
+     ("r13 one string deeper", {"o": json.dumps({"r": '["token=",10,"x",{"token":1}]'})}, {"o": json.dumps({"r": U})}),
+     ("r13 a rewrite that parses stands", {"o": json.dumps({"n": 1, "config": {"password": 8812345}}, indent=2)},
+      {"o": json.dumps({"n": 1, "config": {"password": "[REDACTED:credential-field]"}})}),
+     ("r13 a rewrite the text patterns hide in and that parses stands", {"o": json.dumps([{"password": 7}, "password='aaaaaa", "' "], indent=1)},
+      {"o": json.dumps([{"password": "[REDACTED:credential-field]"}, "password='[REDACTED:credential-assignment]' "])}),
+    ]
+    return SHIFT, WHOLE
+
+
+# R12: reading 2's node is taken only when it is the given node with pieces hidden and nothing added; else that node
+# becomes the unsettled marker. Pinned here: a value the text patterns moved to another place is not shown.
+@pytest.mark.parametrize("x, hide", [
+    pytest.param(x, hide, id=re.sub("[^A-Za-z0-9]+", "-", name).strip("-"))
+    for name, x, hide in _embedded_shifted_rows()[0]])
+def test_embedded_reading_two_is_the_given_node(x, hide):
+    y, _ = redact_obj(x)
+    s = json.dumps(y)
+    assert [h for h in hide if h in s] == []
+    assert redact_obj(y)[0] == y
+
+
+# R13: where the text patterns hide something in the rewrite of a walked string and the result is no JSON any more, the
+# string becomes the unsettled marker. A rewrite that still parses stands.
+@pytest.mark.parametrize("x, want", [
+    pytest.param(x, want, id=re.sub("[^A-Za-z0-9]+", "-", name).strip("-"))
+    for name, x, want in _embedded_shifted_rows()[1]])
+def test_embedded_rewrite_must_parse(x, want):
+    y, _ = redact_obj(x)
+    assert y == want
+    assert redact_obj(y)[0] == y
