@@ -847,15 +847,32 @@ def _free_key(key, taken: dict):
 _WHOLE_MARKER_RE = re.compile(r"\[REDACTED:[a-z-]+\]")
 
 
+def _only_hides(given: str, node: str) -> bool:
+    """Whether node adds nothing to given: what stands between node's markers
+    stands in given, in the same order."""
+    at = 0
+    for piece in _WHOLE_MARKER_RE.split(node):
+        at = given.find(piece, at)
+        if at < 0:
+            return False
+        at += len(piece)
+    return True
+
+
 def _join_readings(given, one, two):
     """What either reading of given hides, node by node, by position: where
     one reading left a node as it was, the other's is taken; where both
     changed it to different things that cannot be joined inside, reading
-    one's when each is one whole marker, else the unsettled marker. A JSON
+    one's when each is one whole marker, else the unsettled marker. Equal
+    length does not prove that the places line up: reading two's node is
+    taken only when it adds nothing to the given one (_only_hides, a string
+    as it is, anything else as json.dumps), else the unsettled marker. A JSON
     string that comes out as reading one has it keeps reading one's text,
     unless that text was hidden in and still carries a dropped pair."""
     if isinstance(one, str) and isinstance(two, str):
         if one == given:
+            if not _only_hides(given, two):
+                return REPLACEMENT_FMT.format(kind="unsettled")
             one = two
         elif two == given:
             two = one
@@ -889,7 +906,9 @@ def _join_readings(given, one, two):
     # Compared as text: NaN is not equal to itself, and True equals 1.
     g, a, b = json.dumps(given), json.dumps(one), json.dumps(two)
     if a == g:
-        return two
+        fits = _only_hides(given if isinstance(given, str) else g,
+                           two if isinstance(two, str) else b)
+        return two if fits else REPLACEMENT_FMT.format(kind="unsettled")
     return one if b in (g, a) else REPLACEMENT_FMT.format(kind="unsettled")
 
 
@@ -907,7 +926,8 @@ def redact_obj(obj):
     spacing when the text patterns alone hid all there was and no repeated
     key is left in what they changed. Otherwise it is
     re-serialized (json.dumps, default separators, ASCII escapes), without
-    the earlier values of a repeated key.
+    the earlier values of a repeated key. A re-serialization the text patterns
+    hide in and leave as no JSON becomes [REDACTED:unsettled].
 
     unsettled counts, for each string and each dict key outside any JSON
     string, at least the [REDACTED:unsettled] markers it holds more than it
@@ -1001,8 +1021,9 @@ def redact_obj(obj):
 
     def _embedded(s: str, depth: int, into: dict[str, int]):
         """The redacted re-serialization of s, the marker when s looks like
-        JSON and cannot be read or walked, or None when s is no JSON object
-        or array or nothing inside it was redacted (s then stands)."""
+        JSON and cannot be read or walked or when the text patterns leave its
+        re-serialization as no JSON, or None when s is no JSON object or
+        array or nothing inside it was redacted (s then stands)."""
         dropped: list = []
         found: dict[str, int] = {}
         try:
@@ -1012,14 +1033,21 @@ def redact_obj(obj):
             clean = _walk_embedded(inner, dropped, depth, found)
             if not found:
                 return None
-            out = json.dumps(clean, ensure_ascii=True)
+            rewrite = json.dumps(clean, ensure_ascii=True)
         except (ValueError, RecursionError):
             return _unsettled(into)
         # The text patterns over the rewrite: a new marker or the ASCII
         # escapes can open the way for one.
-        out, counts = _redact_inner(out, _hands_over(out, depth)) if depth else redact_text(out)
+        out, counts = (_redact_inner(rewrite, _hands_over(rewrite, depth)) if depth
+                       else redact_text(rewrite))
         _merge(into, found)
         _merge(into, counts)
+        if out != rewrite and out != marker:    # the marker: redact_text gave up and counted it
+            try:
+                if _load_embedded(out, []) is None:
+                    return _unsettled(into)
+            except (ValueError, RecursionError):
+                return _unsettled(into)
         return out
 
     def _credential_leaf(value, depth: int, into: dict[str, int]):
