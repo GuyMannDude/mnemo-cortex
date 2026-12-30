@@ -843,12 +843,17 @@ def _free_key(key, taken: dict):
     return f"{key}#{n}"
 
 
+# A node's full text that is one marker, of any kind.
+_WHOLE_MARKER_RE = re.compile(r"\[REDACTED:[a-z-]+\]")
+
+
 def _join_readings(given, one, two):
     """What either reading of given hides, node by node, by position: where
     one reading left a node as it was, the other's is taken; where both
-    changed it to different things that cannot be joined inside, the marker.
-    A JSON string that comes out as reading one has it keeps reading one's
-    text, unless that text was hidden in and still carries a dropped pair."""
+    changed it to different things that cannot be joined inside, reading
+    one's when each is one whole marker, else the unsettled marker. A JSON
+    string that comes out as reading one has it keeps reading one's text,
+    unless that text was hidden in and still carries a dropped pair."""
     if isinstance(one, str) and isinstance(two, str):
         if one == given:
             one = two
@@ -861,7 +866,10 @@ def _join_readings(given, one, two):
         b = a if one == two else _load_embedded(two, [])
         g = _load_embedded(given, []) if isinstance(given, str) else None
         if a is None or b is None or (g is None and one != two):
-            return one if one == two else REPLACEMENT_FMT.format(kind="unsettled")
+            if one == two or (_WHOLE_MARKER_RE.fullmatch(one)
+                              and _WHOLE_MARKER_RE.fullmatch(two)):
+                return one
+            return REPLACEMENT_FMT.format(kind="unsettled")
         joined = json.dumps(_join_readings(g, a, b))
         return one if not repeats and joined == json.dumps(a) else joined
     same = one is two
