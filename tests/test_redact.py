@@ -2520,3 +2520,65 @@ def test_embedded_whole_markers_per_node_path(x, hide, path, marker):
 def test_embedded_whole_markers_count(x, kind, n):
     y, first = redact_obj(x)
     assert first.get(kind) == n
+
+
+# R11 a fourth time: a pair in which reading 2 holds the unsettled marker; three strings deep; per node in a list
+# beside a node that stays unsettled; and the count of the vendor key in the mixed string at an inner level and in the
+# other order. What that other node (stdout) reads, and which other kinds are counted there, is not pinned.
+
+def _embedded_whole_marker_rows_fourth():
+    K = "Kx7Qm2Vt9Lp4Wz8Rb3Nc6Hd1"
+    c = lambda v: json.dumps(v, separators=(",", ":"))
+    CLIP = lambda k: "-----BEGIN " + "PRIVATE KEY-----\\n" + k                       # a clipped key behind a literal backslash-n
+    M = lambda kind: "[REDACTED:%s]" % kind
+    OR = "sk-or-" + "v1-" + "jOilG13EJmiZn5KVUOy"
+    U = lambda s: "".join("\\u%04x" % ord(ch) for ch in s)            # every character as a JSON unicode escape
+    MIXED = {"api_key": OR, "stdout": CLIP(K)}
+    FLIP = {"stdout": CLIP(K), "api_key": OR}
+    END = "7bQz\\u0079Lm3Tw9Rk-----END " + "PRIVATE KEY-----"       # a private key's last line, one letter as a JSON unicode escape
+    rows = [   # name, input, hide, want, counts
+     ("r11 a key end behind a marker, one string deeper: reading 2 holds the unsettled marker", {"o": c({"n": '["","[REDACTED:x]=' + END + '",""]'})},
+      ["7bQz", "Lm3Tw9Rk"], {"o": json.dumps({"n": json.dumps(["", M("private-key"), ""])})}, {"orphan-value": 1, "private-key": 1}),
+     ("r11 three strings deep", {"o": c({"n": c({"m": c({"api_key": OR})})})}, [OR[9:]],
+      {"o": c({"n": c({"m": c({"api_key": M("openrouter")})})})}, {"openrouter": 1}),
+     ("r11 three strings deep, the innermost string escaped", {"o": c({"n": '{"m":"' + U(c({"api_key": OR})) + '"}'})}, [OR[9:]],
+      {"o": json.dumps({"n": json.dumps({"m": c({"api_key": M("openrouter")})})})}, {"openrouter": 1}),
+    ]
+    nodes = [   # name, input, hide, path, marker
+     ("r11 per node in a list: the unsettled node comes after", {"o": c([{"api_key": OR}, {"stdout": CLIP(K)}])}, [OR[9:], K], [0, "api_key"], M("openrouter")),
+     ("r11 per node in a list: the unsettled node comes first", {"o": c([{"stdout": CLIP(K)}, {"api_key": OR}])}, [OR[9:], K], [1, "api_key"], M("openrouter")),
+     ("r11 per node in a list under a name", {"o": c({"items": [{"api_key": OR}, {"stdout": CLIP(K)}]})}, [OR[9:], K], ["items", 0, "api_key"], M("openrouter")),
+    ]
+    counts = [   # name, input, kind, n
+     ("r11 the vendor key is counted once in the mixed string at an inner level", {"o": c({"n": c(MIXED)})}, "openrouter", 1),
+     ("r11 the vendor key is counted once in the mixed string, the other order", {"o": c(FLIP)}, "openrouter", 1),
+    ]
+    return ([(name, x, [str(h) for h in hide], want, counts) for name, x, hide, want, counts in rows],
+            [(name, x, [str(h) for h in hide], path, marker) for name, x, hide, path, marker in nodes], counts)
+
+
+@pytest.mark.parametrize("x, hide, want, counts", [
+    pytest.param(x, hide, want, counts, id=re.sub("[^A-Za-z0-9]+", "-", name).strip("-"))
+    for name, x, hide, want, counts in _embedded_whole_marker_rows_fourth()[0]])
+def test_embedded_whole_markers_fourth_rows(x, hide, want, counts):
+    test_embedded_whole_markers_reading_one_stands(x, hide, want, counts)
+
+
+@pytest.mark.parametrize("x, hide, path, marker", [
+    pytest.param(x, hide, path, marker, id=re.sub("[^A-Za-z0-9]+", "-", name).strip("-"))
+    for name, x, hide, path, marker in _embedded_whole_marker_rows_fourth()[1]])
+def test_embedded_whole_markers_per_node_steps(x, hide, path, marker):
+    y, first = redact_obj(x)
+    shown = _emb_views(y)
+    assert [h for h in hide if h in shown] == []
+    node = y["o"]
+    for step in path:
+        node = (json.loads(node) if isinstance(node, str) else node)[step]
+    assert node == marker
+
+
+@pytest.mark.parametrize("x, kind, n", [
+    pytest.param(x, kind, n, id=re.sub("[^A-Za-z0-9]+", "-", name).strip("-"))
+    for name, x, kind, n in _embedded_whole_marker_rows_fourth()[2]])
+def test_embedded_whole_markers_count_more(x, kind, n):
+    test_embedded_whole_markers_count(x, kind, n)
