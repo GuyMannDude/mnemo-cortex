@@ -2413,3 +2413,51 @@ def test_embedded_whole_markers_reading_one_stands(x, hide, want, counts):
     assert first.get("unsettled", 0) == gain
     assert ("unsettled" in first) == (gain > 0)
     assert z == y and not second
+
+
+# R11 again, one gap per row: at an inner level, in a name and value record, for a pair of markers without
+# credential-field, with the spacing of the given string kept; and per node, beside a node the readings still
+# disagree on. What that other node (stdout) reads is not pinned.
+
+def _embedded_whole_marker_rows_more():
+    K = "Kx7Qm2Vt9Lp4Wz8Rb3Nc6Hd1"
+    c = lambda v: json.dumps(v, separators=(",", ":"))
+    CLIP = lambda k: "-----BEGIN " + "PRIVATE KEY-----\\n" + k                       # a clipped key behind a literal backslash-n
+    M = lambda kind: "[REDACTED:%s]" % kind
+    OR = "sk-or-" + "v1-" + "jOilG13EJmiZn5KVUOy"
+    U = lambda s: "".join("\\u%04x" % ord(ch) for ch in s)            # every character as a JSON unicode escape
+    TAIL = "gNDGkzbaEhYHfoeM8Irb2/OtbWX2mZWzjAuJ7Zkygx9OhG9UGZ3nc3bj73ZRSfhdqq1LPpBuB/5pqktKo"
+    PEMTAIL = TAIL + "\n9:\\n-----END " + "PRIVATE KEY-----"          # the end of a private key, no BEGIN line
+    rows = [   # name, input, hide, want, counts
+     ("r11 at an inner level: the inner string escaped outside", {"o": '{"n":"' + U(c({"api_key": OR})) + '"}'}, [OR[9:]],
+      {"o": json.dumps({"n": c({"api_key": M("openrouter")})})}, {"openrouter": 1}),
+     ("r11 a name and value record", {"o": c({"name": "api_key", "value": OR})}, [OR[9:]],
+      {"o": c({"name": "api_key", "value": M("openrouter")})}, {"openrouter": 1}),
+     ("r11 a name and value record in a list", {"o": c([{"name": "Authorization", "value": OR}, {"name": "x", "value": "y"}])}, [OR[9:]],
+      {"o": c([{"name": "Authorization", "value": M("openrouter")}, {"name": "x", "value": "y"}])}, {"openrouter": 1}),
+     ("r11 a private key tail behind a flag: no credential-field in the pair", {"o": c(["--token", PEMTAIL])}, [TAIL[:24], TAIL[40:]],
+      {"o": c(["--token", M("private-key")])}, {"private-key": 1}),
+     ("r11 odd spacing in the given string", {"o": '{ "api_key" :  "' + OR + '" ,\n  "n":1 }'}, [OR[9:]],
+      {"o": '{ "api_key" :  "' + M("openrouter") + '" ,\n  "n":1 }'}, {"openrouter": 1}),
+     ("r11 a pretty printed string", {"o": json.dumps({"api_key": OR, "n": [1, 2]}, indent=2)}, [OR[9:]],
+      {"o": json.dumps({"api_key": M("openrouter"), "n": [1, 2]}, indent=2)}, {"openrouter": 1}),
+    ]
+    nodes = [   # name, input, key, marker
+     ("r11 per node: beside a node the readings still disagree on", {"o": c({"api_key": OR, "stdout": CLIP(K)})}, "api_key", M("openrouter")),
+    ]
+    return [(name, x, [str(h) for h in hide], want, counts) for name, x, hide, want, counts in rows], nodes
+
+
+@pytest.mark.parametrize("x, hide, want, counts", [
+    pytest.param(x, hide, want, counts, id=re.sub("[^A-Za-z0-9]+", "-", name).strip("-"))
+    for name, x, hide, want, counts in _embedded_whole_marker_rows_more()[0]])
+def test_embedded_whole_markers_more_rows(x, hide, want, counts):
+    test_embedded_whole_markers_reading_one_stands(x, hide, want, counts)
+
+
+@pytest.mark.parametrize("x, key, marker", [
+    pytest.param(x, key, marker, id=re.sub("[^A-Za-z0-9]+", "-", name).strip("-"))
+    for name, x, key, marker in _embedded_whole_marker_rows_more()[1]])
+def test_embedded_whole_markers_per_node(x, key, marker):
+    y, first = redact_obj(x)
+    assert json.loads(y["o"])[key] == marker
