@@ -2461,3 +2461,62 @@ def test_embedded_whole_markers_more_rows(x, hide, want, counts):
 def test_embedded_whole_markers_per_node(x, key, marker):
     y, first = redact_obj(x)
     assert json.loads(y["o"])[key] == marker
+
+
+# R11 a third time: a pair of markers with neither credential-field nor private-key; per node, with the node that
+# stays unsettled first, and at an inner level; and the count of the vendor key in a string that is not reading 1's.
+# What that other node (stdout) reads, and which other kinds are counted beside the vendor key, is not pinned.
+
+def _embedded_whole_marker_rows_third():
+    K = "Kx7Qm2Vt9Lp4Wz8Rb3Nc6Hd1"
+    c = lambda v: json.dumps(v, separators=(",", ":"))
+    CLIP = lambda k: "-----BEGIN " + "PRIVATE KEY-----\\n" + k                       # a clipped key behind a literal backslash-n
+    M = lambda kind: "[REDACTED:%s]" % kind
+    OR = "sk-or-" + "v1-" + "jOilG13EJmiZn5KVUOy"
+    U = lambda s: "".join("\\u%04x" % ord(ch) for ch in s)            # every character as a JSON unicode escape
+    HOOKID = "TQ83n1kCY9"
+    HOOK = "https://hooks.slack.com/" + "services/" + HOOKID[0] + "\\u0051" + HOOKID[2:]   # a webhook address, its second letter as a JSON unicode escape
+    MIXED = {"api_key": OR, "stdout": CLIP(K)}
+    FLIP = {"stdout": CLIP(K), "api_key": OR}
+    rows = [   # name, input, hide, want, counts
+     ("r11 a webhook address behind a flag: neither credential-field nor private-key in the pair", {"o": '["--token","' + HOOK + '"]'}, [HOOKID[2:]],
+      {"o": json.dumps(["--token", M("credential-assignment")])}, {"slack-webhook": 1, "credential-assignment": 1}),
+    ]
+    nodes = [   # name, input, hide, path, marker
+     ("r11 per node, the other order: the node that stays unsettled comes first", {"o": c(FLIP)}, [OR[9:], K], ["api_key"], M("openrouter")),
+     ("r11 per node at an inner level", {"o": c({"n": c(MIXED)})}, [OR[9:], K], ["n", "api_key"], M("openrouter")),
+     ("r11 per node at an inner level: the inner string escaped outside", {"o": '{"n":"' + U(c(MIXED)) + '"}'}, [OR[9:], K], ["n", "api_key"], M("openrouter")),
+    ]
+    counts = [   # name, input, kind, n
+     ("r11 the vendor key is counted in the mixed string", {"o": c(MIXED)}, "openrouter", 1),
+    ]
+    return ([(name, x, [str(h) for h in hide], want, counts) for name, x, hide, want, counts in rows],
+            [(name, x, [str(h) for h in hide], path, marker) for name, x, hide, path, marker in nodes], counts)
+
+
+@pytest.mark.parametrize("x, hide, want, counts", [
+    pytest.param(x, hide, want, counts, id=re.sub("[^A-Za-z0-9]+", "-", name).strip("-"))
+    for name, x, hide, want, counts in _embedded_whole_marker_rows_third()[0]])
+def test_embedded_whole_markers_third_rows(x, hide, want, counts):
+    test_embedded_whole_markers_reading_one_stands(x, hide, want, counts)
+
+
+@pytest.mark.parametrize("x, hide, path, marker", [
+    pytest.param(x, hide, path, marker, id=re.sub("[^A-Za-z0-9]+", "-", name).strip("-"))
+    for name, x, hide, path, marker in _embedded_whole_marker_rows_third()[1]])
+def test_embedded_whole_markers_per_node_path(x, hide, path, marker):
+    y, first = redact_obj(x)
+    shown = _emb_views(y)
+    assert [h for h in hide if h in shown] == []
+    node = y["o"]
+    for key in path:
+        node = json.loads(node)[key]
+    assert node == marker
+
+
+@pytest.mark.parametrize("x, kind, n", [
+    pytest.param(x, kind, n, id=re.sub("[^A-Za-z0-9]+", "-", name).strip("-"))
+    for name, x, kind, n in _embedded_whole_marker_rows_third()[2]])
+def test_embedded_whole_markers_count(x, kind, n):
+    y, first = redact_obj(x)
+    assert first.get(kind) == n
