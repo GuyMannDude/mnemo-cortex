@@ -203,6 +203,11 @@ def _strings(node) -> list[str]:
     return out
 
 
+def _text(value) -> str:
+    """A text field: a string as it is, an odd type as its strings."""
+    return value if isinstance(value, str) else "\n".join(_strings(value))
+
+
 def _tool_result_text(content) -> str:
     if isinstance(content, str):
         return content
@@ -210,7 +215,7 @@ def _tool_result_text(content) -> str:
         parts = []
         for b in content:
             if isinstance(b, dict) and b.get("type") == "text":
-                parts.append(b.get("text") or "")
+                parts.append(_text(b.get("text")))
             elif isinstance(b, dict) and b.get("type") == "image":
                 parts.append("[image]")
             else:
@@ -227,8 +232,9 @@ def _is_prompt_text(text: str) -> bool:
 
 def parse_transcript(raw: bytes) -> ParsedTranscript:
     """Parse and redact a Claude Code session JSONL. Never raises on a line that is
-    no JSON (redacted as text), too deep to walk (a marker takes its place) or
-    holds half a surrogate pair (stored as its escape, "?" in the turns)."""
+    no JSON (redacted as text), too deep to walk (a marker takes its place),
+    holds half a surrogate pair (stored as its escape, "?" in the turns) or a
+    value of an odd type (a text is read as its strings, a tool id as none)."""
     p = ParsedTranscript()
     try:
         text = raw.decode("utf-8")
@@ -374,7 +380,7 @@ def parse_transcript(raw: bytes) -> ParsedTranscript:
                         continue
                     btype = b.get("type")
                     if btype == "text":
-                        body = b.get("text") or ""
+                        body = _text(b.get("text"))
                         add(ts, role, "text", None, body)
                         has_prompt = has_prompt or _is_prompt_text(body)
                     elif btype == "thinking":
@@ -388,7 +394,9 @@ def parse_transcript(raw: bytes) -> ParsedTranscript:
                             json.dumps(b.get("input"), ensure_ascii=False))
                     elif btype == "tool_result":
                         p.tool_result += 1
-                        add(ts, role, "tool_result", tool_names.get(b.get("tool_use_id")),
+                        tid = b.get("tool_use_id")
+                        add(ts, role, "tool_result",
+                            tool_names.get(tid) if isinstance(tid, str) else None,
                             _tool_result_text(b.get("content")))
                     elif btype == "image":
                         add(ts, role, "image", None, "[image]")
@@ -398,9 +406,9 @@ def parse_transcript(raw: bytes) -> ParsedTranscript:
                 p.user_turns += 1
                 if p.first_user_text is None:
                     first = content if isinstance(content, str) else next(
-                        (b.get("text") for b in content
+                        (_text(b.get("text")) for b in content
                          if isinstance(b, dict) and b.get("type") == "text"
-                         and _is_prompt_text(b.get("text") or "")), "")
+                         and _is_prompt_text(_text(b.get("text")))), "")
                     p.first_user_text = " ".join((first or "").split())
         elif ltype == "system":
             body = obj.get("content")
@@ -485,7 +493,10 @@ def _stub(line: bytes, window_id: str, t: Optional[float]) -> bytes:
     except (ValueError, RecursionError):
         pass
     if t is not None:
-        stub["ts"] = datetime.fromtimestamp(t, timezone.utc).isoformat().replace("+00:00", "Z")
+        try:
+            stub["ts"] = datetime.fromtimestamp(t, timezone.utc).isoformat().replace("+00:00", "Z")
+        except (ValueError, OverflowError, OSError):    # UTC has no date for it
+            pass
     return json.dumps(stub, separators=(",", ":")).encode("utf-8")
 
 
