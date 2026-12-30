@@ -2603,6 +2603,8 @@ def _embedded_shifted_rows():
      ("r12 one string deeper", {"o": json.dumps({"r": LIST})}, [Z]),
      ("r12 the quotes are escapes too", {"o": LIST.replace("'", "\\u0027")}, [Z]),
      ("r12 a pretty printed private key as a list of lines", {"o": json.dumps(PEM, indent=1)}, [KEY]),
+     ("r12 the neighbour that moves in holds a marker of its own", {"o": '["%s",["%s","xx://u:pa","%s@h token=abcdef12 ","%s"],"x","%s"]' % (A, B, Z, A, B)}, [Z]),
+     ("r12 a name in an object that moves in", {"o": '{"a":"%s","i":{"q":"%s","xx://u:pa":"v","%s@h":"w","z":"%s"},"x":"x","y":"%s"}' % (A, B, Z, A, B)}, [Z]),
     ]
     COUNTS = {"password=": 12, "token=": 3}
     WHOLE = [
