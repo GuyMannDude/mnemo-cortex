@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Optional
 
 from agentb.fsutil import atomic_write_bytes, atomic_write_text
-from agentb.redact import redact_obj, redact_text
+from agentb.redact import REPLACEMENT_FMT, redact_obj, redact_text
 
 log = logging.getLogger("agentb.transcripts")
 
@@ -56,6 +56,7 @@ _UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F
 # sessionId on every line, so it is keyed <parent-uuid>_agent-<id>.
 SESSION_KEY_RE = re.compile(rf"(?P<parent>{_UUID})(?:_agent-(?P<agent>[A-Za-z0-9]{{1,64}}))?")
 UUID_RE = re.compile(_UUID)
+_HALF_RE = re.compile(r"[\ud800-\udfff]")      # half a surrogate pair: legal in JSON, no UTF-8
 
 SCHEMA_VERSION = 1
 # Bump when redaction changes in a way archived sessions must be re-run
@@ -225,7 +226,9 @@ def _is_prompt_text(text: str) -> bool:
 
 
 def parse_transcript(raw: bytes) -> ParsedTranscript:
-    """Parse and redact a Claude Code session JSONL. Never raises on content."""
+    """Parse and redact a Claude Code session JSONL. Never raises on a line that is
+    no JSON (redacted as text), too deep to walk (a marker takes its place) or
+    holds half a surrogate pair (stored as its escape, "?" in the turns)."""
     p = ParsedTranscript()
     try:
         text = raw.decode("utf-8")
@@ -306,17 +309,29 @@ def parse_transcript(raw: bytes) -> ParsedTranscript:
         # running redact_text over serialized JSON wrote invalid JSON and
         # counted phantom redactions (review of 1717aeb). A rewrite is
         # json.dumps of the walked object: valid by construction, checked.
-        clean_obj, counts = redact_obj(obj)
-        _, dropped_counts = redact_obj(dropped) if dropped else (None, {})
-        _, raw_counts = redact_text(line)
-        if counts or dropped or raw_counts:
-            out = json.dumps(clean_obj, ensure_ascii=False, separators=(",", ":"))
-            json.loads(out)          # never store a line that does not parse
-            p.redactions.update(counts)
-            p.redactions.update(dropped_counts)
-            p.lines.append(out)
-        else:
-            p.lines.append(line)
+        #
+        # Half a surrogate pair: a rewrite is ASCII escapes, and everything read
+        # from the object below gets "?". The raw text only says where to look.
+        out, half = line, None
+        try:
+            clean_obj, counts = redact_obj(obj)
+            _, dropped_counts = redact_obj(dropped) if dropped else (None, {})
+            _, raw_counts = redact_text(line)
+            if "\\ud" in line or "\\uD" in line:
+                walked = json.dumps(clean_obj, ensure_ascii=False)
+                half = _HALF_RE.search(walked)
+            if counts or dropped or raw_counts:
+                out = json.dumps(clean_obj, ensure_ascii=bool(half), separators=(",", ":"))
+                json.loads(out)      # never store a line that does not parse
+            if half:
+                clean_obj = json.loads(_HALF_RE.sub("?", walked))
+        except RecursionError:       # nested too deep to walk: not stored, its turn is lost
+            clean_obj = {"unread": REPLACEMENT_FMT.format(kind="unsettled")}
+            counts, dropped_counts = {"unsettled": 1}, {}
+            out = json.dumps(clean_obj, separators=(",", ":"))
+        p.redactions.update(counts)
+        p.redactions.update(dropped_counts)
+        p.lines.append(out)
         obj = clean_obj
 
         ltype = obj.get("type") if isinstance(obj.get("type"), str) else "(none)"
