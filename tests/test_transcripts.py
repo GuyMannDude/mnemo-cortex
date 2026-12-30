@@ -941,3 +941,71 @@ def test_reprocess_rescrubs_a_stored_line_with_half_a_pair(tmp_path):
     raw = arc.raw(SID)
     assert _PW.encode() not in raw
     assert _HALF.encode() in raw
+
+
+# -------------------------------------------------------------------------
+#  Odd types: a value of a type the format never uses
+# -------------------------------------------------------------------------
+
+def _u(c, ty="user", **k): return json.dumps({"type": ty, "message": {"role": ty, "content": c}, **k})
+
+
+def _tx(v): return _u([{"type": "text", "text": v}])
+
+
+def _rs(v): return _u([{"type": "tool_result", "tool_use_id": "i", "content": [{"type": "text", "text": v}]}])
+
+
+def _rid(v): return _u([{"type": "tool_use", "id": "i", "name": "Bash", "input": {}}, {"type": "tool_result", "tool_use_id": v, "content": "out"}])
+
+
+_USE = ("tool_use", "Bash", "{}")
+# (name, line, turns as (kind, tool_name, text), manifest fields)
+_ROWS = [
+ ("text number", _tx(5), [], {"user_turns": 1}), ("text true", _tx(True), [], {"user_turns": 1}), ("text null", _tx(None), [], {"user_turns": 1}),
+ ("text list", _tx(["a", 1, ["b"]]), [("text", None, "a\nb")], {"user_turns": 2, "first_user_text": "a b"}),
+ ("text object", _tx({"k": "a", "n": 1}), [("text", None, "a")], {"user_turns": 2, "first_user_text": "a"}),
+ ("text list, a wrapper", _tx(["<x>", "a"]), [("text", None, "<x>\na")], {"user_turns": 1, "first_user_text": "bye"}),
+ ("number, then a prompt", _u([{"type": "text", "text": 5}, {"type": "text", "text": "real"}]), [("text", None, "real")], {"user_turns": 2, "first_user_text": "real"}),
+ ("text list, assistant", _u([{"type": "text", "text": ["a"]}], "assistant"), [("text", None, "a")], {"user_turns": 1, "assistant_turns": 1}),
+ ("result part number", _rs(5), [], {"tool_result": 1}), ("result part list", _rs(["a", "b"]), [("tool_result", None, "a\nb")], {"tool_result": 1}),
+ ("result part object", _rs({"k": "a"}), [("tool_result", None, "a")], {"tool_result": 1}),
+ ("result parts, one odd", _u([{"type": "tool_result", "tool_use_id": "i", "content": [{"type": "text", "text": 5}, {"type": "text", "text": "a"}]}]), [("tool_result", None, "\na")], {"tool_result": 1}),
+ ("id list", _rid(["i"]), [_USE, ("tool_result", None, "out")], {"tool_result": 1}), ("id object", _rid({"i": "i"}), [_USE, ("tool_result", None, "out")], {"tool_result": 1}),
+ ("id number", _rid(5), [_USE, ("tool_result", None, "out")], {"tool_result": 1}), ("id number, a tool with its digits", _rid(5).replace('"id": "i"', '"id": "5"'), [_USE, ("tool_result", None, "out")], {"tool_result": 1}),
+ ("id string", _rid("i"), [_USE, ("tool_result", "Bash", "out")], {"tool_result": 1}),
+]
+
+
+def _held(lo, hi=None): return "w" if lo > 1e11 or lo < -6e10 else None   # a pause over both ends of the calendar
+
+
+# (name, timestamp, ts in the stub or None)
+_PAUSE = [("pause, year 10000 in UTC", "9999-12-31T23:59:59-14:00", None),
+         ("pause, year 0 in UTC", "0001-01-01T00:00:00+14:00", None),
+         ("pause, last year", "9999-12-31T23:59:59Z", "9999-12-31T23:59:59Z")]
+
+
+# A value of an odd type is no error: a text that is no string is read as its strings, without one there
+# is no turn, and a tool_use_id that is no string has no tool name. The stored line stays as it was.
+@pytest.mark.parametrize("line, turns, fields", [pytest.param(*row[1:], id=row[0]) for row in _ROWS])
+def test_line_with_an_odd_type_is_stored(tmp_path, line, turns, fields):
+    arc, got, first, last = _store_between(tmp_path, line)
+    assert got == [first, line, last, ""]
+    assert [(t["kind"], t["tool_name"], t["text"]) for t in arc.turns(SID)] == turns + [("text", None, "bye")]
+    m = arc.manifest(SID)
+    assert {k: m[k] for k in fields} == fields
+    _assert_second_pass_changes_nothing(arc)
+
+
+# An event time that UTC has no date for still withholds its line under a pause; the stub goes without ts.
+@pytest.mark.parametrize("ts, want", [pytest.param(*row[1:], id=row[0]) for row in _PAUSE])
+def test_paused_line_with_a_time_off_the_calendar_is_withheld(tmp_path, ts, want):
+    arc = TranscriptArchive(tmp_path, "cc")
+    arc.upload(SID, "\n".join([_u("quiet", timestamp=ts), _user('"bye"'), ""]).encode(), "cc", None, covers=_held)
+    stored = arc.raw(SID).decode("utf-8").split("\n")[0]
+    stub = {"type": "mnemo-withheld", "window": "w", "was": "user"}
+    if want is not None:
+        stub["ts"] = want
+    assert json.loads(stored) == stub
+    assert "quiet" not in stored
