@@ -821,6 +821,23 @@ def _half_rows():
     return [(n, x, x, t, m) for n, x, t, m in same] + hit
 
 
+_CUT = "[REDACTED:credential-assignment]"
+
+
+def _more_half_rows():
+    """as _half_rows(): (name, line, stored line, turn texts, manifest fields)"""
+    named = '[{"type":"tool_use","id":"i","name":"n%s","input":{}}]' % _HALF
+    same = [
+        ("half in the line type", '{"type":"odd%s"}' % _HALF, [], {"line_types": {"system": 1, "odd?": 1, "user": 1}}),
+        ("half in the version", _user()[:-1] + ',"version":"1%s"}' % _HALF, ["hello"], {"client_version": "1?"}),
+        ("half in the time", _user()[:-1] + ',"timestamp":"2026%s"}' % _HALF, ["hello"], {"first_ts": "2026?", "last_ts": "2026?"}),
+        ("half in a tool name", _user(named), ["{}"], {}),
+    ]
+    return [(n, x, x, t, m) for n, x, t, m in same] + [
+        ("escape in words + accent + hit", _user('"\u00e9 \\\\ud83d PASSWORD=%s"' % _PW),
+         _user('"\u00e9 \\\\ud83d PASSWORD=%s"' % _CUT), ["\u00e9 \\ud83d PASSWORD=" + _CUT], {})]
+
+
 def _deep_rows():
     """(name, line): nested past any walk; which path takes it depends on the Python version"""
     n = 3000
@@ -847,6 +864,8 @@ _GIVES_UP = [
     ("walk gives up", _user('"deepword ok"', '{"s":"PASSWORD=%s"}' % _PW)),
     ("walk gives up on a value a repeated key dropped",
      _user(extra='{"a":"deepword","a":1}')),
+    ("in a dropped value, a hit beside it",
+     _user(extra='{"a":"deepword","a":1,"s":"PASSWORD=%s"}' % _PW)),
 ]
 
 
@@ -867,7 +886,8 @@ def _store_between(tmp_path, line):
 def _assert_second_pass_changes_nothing(arc):
     before = arc.raw(SID)
     _age_to_v1(arc, SID, _stored_lines(arc, SID))
-    assert arc.reprocess_all()["failed"] == 0
+    rep = arc.reprocess_all()
+    assert rep["failed"] == 0 and rep["new_redactions"] == 0
     same = arc.raw(SID) == before
     assert same, "a reprocess changed the stored lines"
 
@@ -875,7 +895,7 @@ def _assert_second_pass_changes_nothing(arc):
 # Half a surrogate pair is legal JSON but has no UTF-8. A line without a hit stays byte for byte, a
 # rewritten line is written with ASCII escapes; turns and manifest get "?" in its place.
 @pytest.mark.parametrize("line, want, texts, fields",
-                         [pytest.param(*row[1:], id=row[0]) for row in _half_rows()])
+                         [pytest.param(*row[1:], id=row[0]) for row in _half_rows() + _more_half_rows()])
 def test_line_with_half_a_surrogate_pair_is_stored(tmp_path, line, want, texts, fields):
     arc, got, first, last = _store_between(tmp_path, line)
     assert got == [first, want, last, ""]
@@ -907,6 +927,7 @@ def test_line_the_walk_gives_up_on_is_marked(tmp_path, line):
     m = arc.manifest(SID)
     assert m["redactions_by_kind"] == {"unsettled": 1}
     assert m["bad_lines"] == 0
+    _assert_second_pass_changes_nothing(arc)
 
 
 # A line stored by an older version, with half a pair and a password it kept, is scrubbed by a
