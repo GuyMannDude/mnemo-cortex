@@ -768,3 +768,155 @@ def test_m8_reprocess_rescrubs_a_v7_archive_level2_secret(tmp_path):
     assert rep["reprocessed"] == 1 and rep["new_redactions"] == 1
     assert arc.manifest(SID)["reprocessed_from_version"] == 7
     _assert_nowhere(arc, SID, _NESTED_SECRET)
+
+
+# -------------------------------------------------------------------------
+#  Odd lines: half a surrogate pair, and nesting past any walk
+# -------------------------------------------------------------------------
+
+_HALF, _LOW, _PW = "\\ud83d", "\\ude00", "Zq7" + "Kd93" + "Lmx"
+_MARK = '{"unread":"[REDACTED:unsettled]"}'
+
+
+def _user(content='"hello"', extra='{}'):
+    return ('{"type":"user","message":{"role":"user","content":' + content
+            + '},"toolUseResult":' + extra + '}')
+
+
+def _half_rows():
+    """(name, line, stored line, turn texts, manifest fields)"""
+    cut = "[REDACTED:credential-assignment]"
+    tool = '[{"type":"tool_use","id":"i","name":"n","input":{"p":"x %s"}}]' % _HALF
+    inner = json.dumps(json.dumps({"p": "@", "password": _PW})).replace("@", "\\" + _HALF)
+    inner_out = inner.replace(_PW, "[REDACTED:credential-field]")
+    same = [
+        ("half, no hit", _user(extra='{"p" : "x %s"}' % _HALF), ["hello"], {}),
+        ("half in turn text", _user('"look %s here"' % _HALF), ["look ? here"],
+         {"first_user_text": "look ? here"}),
+        ("low half", _user('"look %s here"' % _LOW), ["look ? here"], {}),
+        ("half in capitals", _user('"look \\uD83D here"'), ["look ? here"], {}),
+        ("two halves, wrong order", _user('"%s%s"' % (_LOW, _HALF)), ["??"], {}),
+        ("half beside a whole emoji", _user('"\\ud83d\\ude00 %s"' % _HALF), ["\U0001f600 ?"], {}),
+        ("half in a tool input", _user(tool), ['{"p": "x ?"}'], {}),
+        ("half in the title", '{"type":"ai-title","aiTitle":"t %s"}' % _HALF, [], {"title": "t ?"}),
+        ("half in the folder", _user()[:-1] + ',"cwd":"/a/%s"}' % _HALF, ["hello"], {"cwd": "/a/?"}),
+    ]
+    hit = [
+        ("half + hit", _user(extra='{"p":"x %s","s":"export PASSWORD=%s"}' % (_HALF, _PW)),
+         _user(extra='{"p":"x %s","s":"export PASSWORD=%s"}' % (_HALF, cut)), ["hello"], {}),
+        ("half in turn text + hit", _user('"look %s PASSWORD=%s"' % (_HALF, _PW)),
+         _user('"look %s PASSWORD=%s"' % (_HALF, cut)), ["look ? PASSWORD=" + cut], {}),
+        ("half in a key + hit", _user(extra='{"k%s":1,"s":"PASSWORD=%s"}' % (_HALF, _PW)),
+         _user(extra='{"k%s":1,"s":"PASSWORD=%s"}' % (_HALF, cut)), ["hello"], {}),
+        ("half + whole emoji + hit", _user('"\\ud83d\\ude00 %s PASSWORD=%s"' % (_HALF, _PW)),
+         _user('"\\ud83d\\ude00 %s PASSWORD=%s"' % (_HALF, cut)),
+         ["\U0001f600 ? PASSWORD=" + cut], {}),
+        ("half in JSON in a string + hit", _user(extra='{"r":' + inner + '}'),
+         _user(extra='{"r":' + inner_out + '}'), ["hello"], {}),
+        ("whole emoji + hit", _user('"\\ud83d\\ude00 PASSWORD=%s"' % _PW),
+         _user('"\U0001f600 PASSWORD=%s"' % cut), ["\U0001f600 PASSWORD=" + cut], {}),
+        ("escape in words + hit", _user('"a \\\\ud83d PASSWORD=%s"' % _PW),
+         _user('"a \\\\ud83d PASSWORD=%s"' % cut), ["a \\ud83d PASSWORD=" + cut], {}),
+    ]
+    return [(n, x, x, t, m) for n, x, t, m in same] + hit
+
+
+def _deep_rows():
+    """(name, line): nested past any walk; which path takes it depends on the Python version"""
+    n = 3000
+    word = '"PASSWORD=%s"' % _PW
+    return [
+        ("deep list", _user(extra="[" * n + word + "]" * n)),
+        ("deep object", _user(extra='{"a":' * n + word + "}" * n)),
+        ("deep tool result", _user('[{"type":"tool_result","tool_use_id":"i","content":'
+                                  + "[" * n + word + "]" * n + "}]")),
+        ("deep + half", _user(extra="[" * n + '"%s PASSWORD=%s"' % (_HALF, _PW) + "]" * n)),
+    ]
+
+
+def _too_deep(real, word):
+    """redact_obj that gives up, as it does on a line nested too deep, on any object holding word"""
+    def walk(obj):
+        if word in json.dumps(obj):
+            raise RecursionError("maximum recursion depth exceeded")
+        return real(obj)
+    return walk
+
+
+_GIVES_UP = [
+    ("walk gives up", _user('"deepword ok"', '{"s":"PASSWORD=%s"}' % _PW)),
+    ("walk gives up on a value a repeated key dropped",
+     _user(extra='{"a":"deepword","a":1}')),
+]
+
+
+def _store_between(tmp_path, line):
+    """Upload first, line, last. Returns the archive, what raw holds split at newlines, first, last."""
+    arc = TranscriptArchive(tmp_path, "cc")
+    first, last = _user('"first"').replace('"user",', '"system",', 1), _user('"bye"')
+    gave_up = False
+    try:
+        arc.upload(SID, "\n".join([first, line, last, ""]).encode(), "cc", None)
+    except RecursionError:
+        gave_up = True
+    # Fails here, not in the except block: pytest takes some 20 s per row to print such a traceback.
+    assert not gave_up, "upload raised RecursionError"
+    return arc, arc.raw(SID).decode("utf-8").split("\n"), first, last
+
+
+def _assert_second_pass_changes_nothing(arc):
+    before = arc.raw(SID)
+    _age_to_v1(arc, SID, _stored_lines(arc, SID))
+    assert arc.reprocess_all()["failed"] == 0
+    same = arc.raw(SID) == before
+    assert same, "a reprocess changed the stored lines"
+
+
+# Half a surrogate pair is legal JSON but has no UTF-8. A line without a hit stays byte for byte, a
+# rewritten line is written with ASCII escapes; turns and manifest get "?" in its place.
+@pytest.mark.parametrize("line, want, texts, fields",
+                         [pytest.param(*row[1:], id=row[0]) for row in _half_rows()])
+def test_line_with_half_a_surrogate_pair_is_stored(tmp_path, line, want, texts, fields):
+    arc, got, first, last = _store_between(tmp_path, line)
+    assert got == [first, want, last, ""]
+    assert [t["text"] for t in arc.turns(SID)] == texts + ["bye"]
+    m = arc.manifest(SID)
+    assert {k: m[k] for k in fields} == fields
+    _assert_second_pass_changes_nothing(arc)
+
+
+# A line nested too deep never fails an upload and never harms its neighbours. What is stored for it
+# is not pinned here: on some Python versions json.loads gives up first and the bad-line path takes it.
+@pytest.mark.parametrize("line", [pytest.param(line, id=name) for name, line in _deep_rows()])
+def test_line_nested_past_any_walk_is_no_error(tmp_path, line):
+    arc, got, first, last = _store_between(tmp_path, line)
+    assert len(got) == 4 and got[0] == first and got[2:] == [last, ""]
+    leaked = _PW in got[1]
+    assert not leaked, "the password is in the stored line"
+    _assert_second_pass_changes_nothing(arc)
+
+
+# A line the walk gives up on is not stored: a marker takes its place, counted once as unsettled, and
+# its turn is lost.
+@pytest.mark.parametrize("line", [pytest.param(line, id=name) for name, line in _GIVES_UP])
+def test_line_the_walk_gives_up_on_is_marked(tmp_path, line):
+    with patch("agentb.transcripts.redact_obj", _too_deep(redact_obj, "deepword")):
+        arc, got, first, last = _store_between(tmp_path, line)
+    assert got == [first, _MARK, last, ""]
+    assert [t["text"] for t in arc.turns(SID)] == ["bye"]
+    m = arc.manifest(SID)
+    assert m["redactions_by_kind"] == {"unsettled": 1}
+    assert m["bad_lines"] == 0
+
+
+# A line stored by an older version, with half a pair and a password it kept, is scrubbed by a
+# reprocess and keeps the half as its escape.
+def test_reprocess_rescrubs_a_stored_line_with_half_a_pair(tmp_path):
+    arc, _, _, _ = _store_between(tmp_path, _user())
+    old = _user(extra='{"p":"x %s","s":"PASSWORD=%s"}' % (_HALF, _PW))
+    _age_to_v1(arc, SID, [old])
+    rep = arc.reprocess_all()
+    assert rep["failed"] == 0 and rep["reprocessed"] == 1
+    raw = arc.raw(SID)
+    assert _PW.encode() not in raw
+    assert _HALF.encode() in raw
