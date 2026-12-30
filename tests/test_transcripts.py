@@ -1014,7 +1014,8 @@ def test_paused_line_with_a_time_off_the_calendar_is_withheld(tmp_path, ts, want
         stub["ts"] = want
     for lines, covers in [(lines, _held), (lines + [_user('"more"')], None)]:
         arc.upload(SID, "\n".join(lines + [""]).encode(), "cc", None, covers=covers)
-        stored = arc.raw(SID).decode("utf-8").split("\n")[0]
-        assert json.loads(stored) == stub
-        assert "quiet" not in stored
+        got = arc.raw(SID).decode("utf-8").split("\n")
+        assert len(got) == len(lines) + 1
+        assert json.loads(got[0]) == stub
+        assert "quiet" not in got[0]
     _assert_second_pass_changes_nothing(arc)
