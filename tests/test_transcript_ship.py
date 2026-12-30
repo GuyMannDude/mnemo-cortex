@@ -417,6 +417,217 @@ def test_dry_run_prints_the_skip_and_its_reason(app_client, tmp_path, capsys):
     assert "would_ship=0" in out and "skipped_bookkeeping=1" in out
 
 
+# --- what a relaunch appends now (snag transcript-ship-timeout-after-desktop-relaunch) ---
+# Seven line types. Three are free; atis-latch only with an empty atis;
+# last-prompt, custom-title and agent-name carry text, so they pass only as
+# repeats of a line of the same type, with the same text, in the shipped bytes
+# (or with no text field at all).
+
+def _line(**obj) -> bytes:
+    return json.dumps(obj).encode() + b"\n"
+
+
+def _prompt(text) -> bytes:
+    return _line(type="last-prompt", lastPrompt=text, leafUuid="leaf-1", sessionId=SID)
+
+
+def _title(text) -> bytes:
+    return _line(type="custom-title", customTitle=text, sessionId=SID)
+
+
+def _name(text) -> bytes:
+    return _line(type="agent-name", agentName=text, sessionId=SID)
+
+
+ATIS = _line(type="atis-latch", atis="", sessionId=SID)
+FREE_LINES = {
+    "cost-state": COST,
+    "data-flow-records": _line(type="data-flow-records", v=1, snapshot=True, sessionId=SID,
+                               records=[{"response_id": "r1", "listed": ["a"]}]),
+    "api-request-route": _line(type="api-request-route", provider="p", credential="c",
+                               sessionId=SID),
+}
+WORDS = "words typed by a user"
+SHIPPED = (specimen() + _line(type="user", message={"role": "user", "content": WORDS})
+           + _prompt("paint the fence green") + _title("fence plan")
+           + _name("blue kite") + _prompt("then the gate"))
+
+
+def _why(tail: bytes, head: bytes = SHIPPED) -> str | None:
+    """The skip decision for `tail` appended after a good ship of `head`."""
+    prev = {"size": len(head), "status": "archived",
+            "sha256": __import__("hashlib").sha256(head).hexdigest()}
+    return ship.bookkeeping_only_append(head + tail, prev)
+
+
+def test_relaunch_tail_of_all_seven_types_is_skipped_and_state_kept(app_client, tmp_path, capsys):
+    root, f, state, before = _shipped_one(app_client, tmp_path, SHIPPED)
+    capsys.readouterr()
+    f.write_bytes(SHIPPED + _prompt("then the gate") + _title("fence plan")
+                  + _name("blue kite") + ATIS + b"".join(FREE_LINES.values()))
+    assert _posts(app_client, root, state) == (ship.EXIT_CLEAN, 0)
+    out = capsys.readouterr().out
+    assert "only 7 appended bookkeeping line(s)" in out and "skipped_bookkeeping=1" in out
+    for kind in (*FREE_LINES, "atis-latch", "last-prompt", "custom-title", "agent-name"):
+        assert kind in out
+    assert json.loads(state.read_text(encoding="utf-8"))["files"][str(f)] == before
+    # nothing is lost by the skip: the next real line sends the whole file
+    f.write_bytes(f.read_bytes() + REAL)
+    assert _posts(app_client, root, state) == (ship.EXIT_CLEAN, 1)
+    assert "replaced=1" in capsys.readouterr().out
+    assert json.loads(state.read_text(encoding="utf-8"))["files"][str(f)]["size"] == f.stat().st_size
+
+
+@pytest.mark.parametrize("tail", [
+    *FREE_LINES.values(),
+    ATIS,
+    _prompt("then the gate"),
+    _prompt("paint the fence green"),                          # not only the newest one
+    _title("fence plan"),
+    _name("blue kite"),
+    b'{"lastPrompt":"then \\u0074he gate","type":"last-prompt"}\n',  # same value, other bytes
+    _line(type="last-prompt", leafUuid="leaf-2", sessionId=SID),
+    _line(type="custom-title", sessionId=SID),
+    _line(type="agent-name", sessionId=SID),
+], ids=[*FREE_LINES, "atis-empty", "prompt-repeat", "older-prompt-repeat", "title-repeat",
+        "name-repeat", "repeat-spelled-otherwise", "prompt-no-text", "title-no-text",
+        "name-no-text"])
+def test_each_relaunch_line_alone_is_skipped(tail):
+    assert _why(tail)
+    assert _why(tail + REAL) is None and _why(REAL + tail) is None
+
+
+@pytest.mark.parametrize("tail", [
+    _prompt("never shipped"),
+    _title("never shipped"),
+    _name("never shipped"),
+    _prompt("then the gate") + _prompt("never shipped"),
+    _prompt("never shipped") + _prompt("then the gate"),
+    _prompt("never shipped") * 2,                 # a repeat of the tail, not of the shipped bytes
+    _title("fence plan") + _prompt("never shipped"),
+], ids=["prompt", "title", "name", "after-a-repeat", "before-a-repeat", "twice", "other-type-repeats"])
+def test_text_that_was_never_shipped_is_sent(tail):
+    assert _why(tail) is None
+
+
+@pytest.mark.parametrize("tail", [
+    _prompt("then the"), _prompt("the gate"), _prompt("then the gate now"),
+    _prompt("Then the gate"), _prompt("then the gate "), _prompt(" then the gate"), _prompt(""),
+    _title("fence"), _title("fence plan 2"), _title(""),
+    _name("blue"), _name("blue kite 2"), _name(""),
+], ids=["start", "end", "longer", "case", "space", "leading-space", "empty",
+        "title-part", "title-longer", "title-empty",
+        "name-part", "name-longer", "name-empty"])
+def test_a_part_match_is_not_a_repeat(tail):
+    assert _why(tail) is None
+
+
+@pytest.mark.parametrize("tail", [
+    _prompt("fence plan"), _title("then the gate"), _name("fence plan"), _title("blue kite"),
+], ids=["title-as-prompt", "prompt-as-title", "title-as-name", "name-as-title"])
+def test_the_same_words_under_the_other_type_are_sent(tail):
+    assert _why(tail) is None
+
+
+@pytest.mark.parametrize("tail", [_prompt(WORDS), _title(WORDS), _name(WORDS)],
+                         ids=["prompt", "title", "name"])
+def test_the_same_words_in_a_user_line_are_no_repeat(tail):
+    assert _why(tail) is None
+
+
+def test_a_shipped_line_quoted_inside_another_line_is_no_repeat():
+    quoted = _prompt("quoted words")
+    head = specimen() + _line(type="user", message={"content": quoted.decode()},
+                              toolUseResult=json.loads(quoted))
+    assert _why(quoted, head) is None
+    assert _why(quoted, head + quoted)
+
+
+def test_an_empty_text_is_a_text_and_a_missing_one_is_not():
+    no_text = _line(type="last-prompt", leafUuid="leaf-2", sessionId=SID)
+    assert _why(_prompt(""), SHIPPED + no_text) is None
+    assert _why(_prompt(""), SHIPPED + _prompt(""))
+
+
+def test_the_lists_hold_these_types_and_no_other():
+    # a new type goes on a list only after a look at what it carries
+    assert ship.BOOKKEEPING_TYPES == {"cost-state", "data-flow-records", "api-request-route"}
+    assert ship.REPEAT_FIELDS == {"last-prompt": "lastPrompt", "custom-title": "customTitle",
+                                  "agent-name": "agentName"}
+
+
+@pytest.mark.parametrize("value", [None, 1, True, ["then the gate"], {"a": 1}],
+                         ids=["null", "number", "bool", "list", "object"])
+def test_a_text_field_that_is_not_text_is_sent(value):
+    # also when the shipped bytes hold the very same line
+    assert _why(_prompt(value), SHIPPED + _prompt(value)) is None
+    assert _why(_title(value), SHIPPED + _title(value)) is None
+    assert _why(_name(value), SHIPPED + _name(value)) is None
+    # and such a shipped line does not get in the way of a real repeat
+    assert _why(_prompt("then the gate"), SHIPPED + _prompt(value))
+
+
+@pytest.mark.parametrize("tail", [
+    _line(type="atis-latch", atis="x", sessionId=SID),
+    _line(type="atis-latch", atis=" ", sessionId=SID),
+    _line(type="atis-latch", atis=None, sessionId=SID),
+    _line(type="atis-latch", atis=0, sessionId=SID),
+    _line(type="atis-latch", atis=[], sessionId=SID),
+    _line(type="atis-latch", sessionId=SID),
+], ids=["text", "space", "null", "zero", "list", "missing"])
+def test_atis_latch_with_anything_but_an_empty_string_is_sent(tail):
+    assert _why(tail) is None
+    assert _why(tail, SHIPPED + tail) is None, "atis-latch is never a repeat"
+
+
+@pytest.mark.parametrize("kind", [
+    "queue-operation", "ai-title", "mode", "session-owner", "user", "Cost-State", "", None,
+    1, ["cost-state"], {"cost-state": 1},
+], ids=["queue-operation", "ai-title", "mode", "session-owner", "user", "case", "empty", "null",
+        "number", "list", "object"])
+def test_a_type_not_on_the_list_is_sent_even_when_shipped_before(kind):
+    line = _line(type=kind, content="typed", sessionId=SID)
+    assert _why(line, SHIPPED + line) is None
+    assert _why(COST + line) is None
+
+
+def test_unparseable_shipped_lines_do_not_stop_the_search():
+    bad = (b"last-prompt not json\n\n" + b'["last-prompt"]\n'
+           + b'{"type":"last-prompt","lastPrompt":"\xff"}\n'
+           + b'{"type":"last-prompt","x":' + b"[" * 100000 + b"]" * 100000 + b"}\n"
+           + b'{"type":["last-prompt"],"lastPrompt":"never shipped"}\n')
+    head = bad + SHIPPED + bad
+    assert _why(_prompt("then the gate"), head)
+    assert _why(_prompt("never shipped"), head) is None
+
+
+def test_a_repeat_after_changed_shipped_bytes_is_sent():
+    prev = {"size": len(SHIPPED), "status": "archived",
+            "sha256": __import__("hashlib").sha256(SHIPPED).hexdigest()}
+    tail = _prompt("then the gate")
+    assert ship.bookkeeping_only_append(SHIPPED + tail, prev)
+    changed = SHIPPED.replace(b"green", b"white")
+    assert len(changed) == len(SHIPPED) and changed != SHIPPED
+    assert ship.bookkeeping_only_append(changed + tail, prev) is None
+
+
+def test_shipped_lines_are_parsed_only_when_a_repeat_needs_them():
+    head = SHIPPED + _prompt("a sentinel")
+    no_text = _line(type="last-prompt", leafUuid="leaf-2") + ATIS + b"".join(FREE_LINES.values())
+    parsed: list = []
+    real = json.loads
+
+    def loads(s, *a, **kw):
+        parsed.append(s)
+        return real(s, *a, **kw)
+    with patch.object(ship.json, "loads", loads):
+        assert _why(no_text, head)
+        assert _why(_prompt("a sentinel") + REAL, head) is None     # sent anyway: no search
+        assert not any(b"user" in s or b"paint" in s for s in parsed)
+        assert _why(_prompt("a sentinel"), head)
+        assert any(b"paint" in s for s in parsed), "the spy does see the shipped part"
+
+
 # --- quick fail on a dead link (snag transcript-ship-timeout-after-desktop-relaunch) ---
 # One transport error (timeouts included) ends the run: the next file would
 # only hang on the same dead link while the cron cap runs out with no summary.
