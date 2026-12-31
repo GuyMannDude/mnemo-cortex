@@ -14,6 +14,7 @@
 //           and says to fix that first (S7 too); a push that git or a local
 //           hook refused (W29, W30) and a clone left behind (W31) keep the
 //           advice they had
+//   W32     our own rebase fails and cannot be undone: said so, no pull advised
 // Never a stash: other agents' uncommitted work is not moved, not even for a
 // moment. That is why the rows compare mtimes as well as contents.
 //
@@ -894,6 +895,31 @@ test("W31 write, the remote moves AND declines the push, another agent's staged 
   assert(st.endsWith(` — pull/rebase and push manually${OR_SESSION_END}`), `advice: ${st}`);
   assert(!st.includes("helps only if"), `advice for a clone that is not behind: ${st}`);
   assertEq(status(x), "A  staged.md\n", "git status --porcelain");
+});
+
+test("W32 write, clone 1 behind, the rebase fails and so does its undo → the status says so and warns against a pull; the rebase folder is left there", () => {
+  const x = fixture();
+  upstream(x, "cc.md", "cc 1\n");
+  // The rebase runs this hook once it has checked out upstream. The lock then
+  // stops the pick, and the abort after it.
+  const hooks = join(x.root, "lock-hooks");
+  mkdirSync(hooks);
+  writeFileSync(join(hooks, "post-checkout"), '#!/bin/sh\n: > "$(git rev-parse --git-path index.lock)"\n', { mode: 0o755 });
+  git(["config", "core.hooksPath", hooks], x.B);
+  const st = writeLane(x);
+  assert(rebaseInProgress(x), `no rebase folder: the abort was meant to fail: ${st}`);
+  assert(st.startsWith(`${FAILED} (${GIT_LINE}`), `status: ${st}`);
+  assert(st.includes("could NOT be undone"), `status hides the failed undo: ${st}`);
+  const advice =
+    " — do NOT pull or start another rebase; run git rebase --abort by hand before anything else is written there, then pull/rebase and push manually";
+  assert(st.endsWith(`${advice}${OR_SESSION_END}`), `advice: ${st}`);
+  // What the advice says must work, once whatever made the lock is gone.
+  rmSync(join(hooks, "post-checkout"));
+  rmSync(gitPath(x, "index.lock"));
+  git(["rebase", "--abort"], x.B);
+  assert(!rebaseInProgress(x), "the rebase folder outlived the abort by hand");
+  assertEq(read(x.brainDir, "opie.md"), "# opie lane\nnew line\n", "own lane after the abort by hand");
+  assertEq(aheadBehind(x), "1 1", "ahead behind");
 });
 
 // ── Cleanup + summary ───────────────────────────────────────────
