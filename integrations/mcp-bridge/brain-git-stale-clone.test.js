@@ -1,0 +1,502 @@
+// Tests for committing and pushing from a brain clone that is BEHIND its
+// remote (snag-checkpoint-push-refused-no-rebase-2026-12-24): the push was
+// refused, the clone was left 1 ahead and N behind, and every later
+// pull --ff-only failed. No Mnemo server needed: every row builds its own
+// bare "remote" and two clones in a scratch folder.
+// Run: node brain-git-stale-clone.test.js
+//
+// What the rows pin:
+//   C1-C7   session_checkpoint: pull BEFORE the append, then commit + push
+//   S1-S3   session_end: pull before its own commit
+//   W1-W13  the push step: refused while behind = rebase once, clean tree only
+// Never a stash: other agents' uncommitted work is not moved, not even for a
+// moment. That is why the rows compare mtimes as well as contents.
+//
+// Style matches brain-git.test.js: homemade runner, plain console output.
+
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { autoCommitBrainFile, sessionEndCommit } from "./brain-git.js";
+import { appendCheckpointToLane } from "./checkpoint.js";
+
+let passed = 0;
+let failed = 0;
+
+function test(name, fn) {
+  try {
+    fn();
+    console.log(`  PASS  ${name}`);
+    passed++;
+  } catch (err) {
+    console.log(`  FAIL  ${name}: ${err.message}`);
+    failed++;
+  }
+}
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg);
+}
+
+function assertEq(got, want, what) {
+  assert(got === want, `${what}: got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
+}
+
+// Untrimmed: `git status --porcelain` starts with a meaningful space.
+function gitRaw(args, cwd) {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf-8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+const git = (args, cwd) => gitRaw(args, cwd).trim();
+const read = (...parts) => readFileSync(join(...parts), "utf-8");
+
+// ── Fixture: bare "remote", A = the other machine, B = the clone under test ──
+
+const scratch = mkdtempSync(join(tmpdir(), "brain-git-stale-clone-test-"));
+
+/** @param {string} dir brain dir inside the repo: "." or a subdir name */
+function fixture(dir = ".") {
+  const root = mkdtempSync(join(scratch, "row-"));
+  const bare = join(root, "remote.git");
+  mkdirSync(bare);
+  git(["init", "--bare", "--initial-branch=master", bare], root);
+  // A machine-wide core.hooksPath would run its hooks in these repos (their
+  // banners land in git's stderr) and would switch a repo's own hooks folder
+  // off. So the remote names its own folder, and each clone one that is absent.
+  git(["config", "core.hooksPath", join(bare, "hooks")], bare);
+  const makeClone = (name) => {
+    const clone = join(root, name);
+    git(["clone", bare, clone], root);
+    git(["config", "user.email", "test@test"], clone);
+    git(["config", "user.name", name], clone);
+    git(["config", "core.hooksPath", join(root, "no-hooks")], clone);
+    // Git's defaults, pinned: other values let W11's push succeed.
+    git(["config", "push.default", "simple"], clone);
+    git(["config", "push.autoSetupRemote", "false"], clone);
+    return clone;
+  };
+
+  const A = makeClone("A");
+  mkdirSync(join(A, dir), { recursive: true });
+  writeFileSync(join(A, dir, "opie.md"), "# opie lane\n");
+  writeFileSync(join(A, dir, "cc.md"), "cc 0\n");
+  writeFileSync(join(A, dir, "other-agent.md"), "other 0\n");
+  writeFileSync(join(A, dir, "old-name.md"), "to be renamed\n");
+  git(["add", "."], A);
+  git(["commit", "-m", "seed"], A);
+  git(["push", "-u", "origin", "master"], A);
+  const B = makeClone("B");
+
+  return { root, bare, A, B, dir, brainDir: join(B, dir) };
+}
+
+/** The other machine commits and pushes one file. */
+function upstream(x, file, text) {
+  writeFileSync(join(x.A, x.dir, file), text);
+  git(["add", "--", join(x.dir, file)], x.A);
+  git(["commit", "-m", `up ${file}`], x.A);
+  git(["push"], x.A);
+}
+
+/** While B commits, the other machine lands one commit on the remote. */
+function raceDuringCommit(x) {
+  const hooks = join(x.root, "race-hooks");
+  mkdirSync(hooks);
+  // Git exports GIT_DIR and friends to a hook; without the unset the hook's
+  // own git commands would act on B instead of A.
+  writeFileSync(
+    join(hooks, "pre-commit"),
+    "#!/bin/sh\n" +
+      "unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_PREFIX\n" +
+      `cd '${x.A}' && echo raced >> '${join(x.dir, "cc.md")}' && git commit -qam 'raced in' && git push -q\n`,
+    { mode: 0o755 }
+  );
+  git(["config", "core.hooksPath", hooks], x.B);
+}
+
+// ── The three calls under test ──────────────────────────────────
+
+const DATE = "2026-12-30";
+
+const checkpoint = (x, line = "did things", ts = "2026-12-30 17:00") =>
+  appendCheckpointToLane({ brainDir: x.brainDir, ownedLanes: ["opie.md"], line, ts, agentId: "opie", dateStr: DATE });
+
+const sessionEnd = (x) => sessionEndCommit({ brainDir: x.brainDir, agentId: "opie", dateStr: DATE });
+
+/** write_brain_file's commit. No pull runs before it at this level. */
+function writeLane(x) {
+  writeFileSync(join(x.brainDir, "opie.md"), "# opie lane\nnew line\n");
+  return autoCommitBrainFile({ brainDir: x.brainDir, filename: "opie.md", agentId: "opie", dateStr: DATE });
+}
+
+// ── What the rows look at ───────────────────────────────────────
+
+const FAILED = "committed locally; push FAILED";
+const CHECKPOINT = "## CHECKPOINT 2026-12-30 17:00";
+
+const status = (x) => gitRaw(["status", "--porcelain"], x.B);
+const headSubject = (x) => git(["log", "-1", "--format=%s"], x.B);
+const remoteLog = (x, branch = "master") => git(["log", "--format=%s", branch], x.bare);
+const remoteHead = (x) => git(["rev-parse", "--short", "master"], x.bare);
+const gitPath = (x, name) => resolve(x.B, git(["rev-parse", "--git-path", name], x.B));
+const rebaseInProgress = (x) => ["rebase-merge", "rebase-apply"].some((n) => existsSync(gitPath(x, n)));
+
+function aheadBehind(x) {
+  git(["fetch", "--quiet"], x.B);
+  return git(["rev-list", "--left-right", "--count", "HEAD...@{u}"], x.B).replace(/\s+/, " ");
+}
+
+/**
+ * The remote holds OUR text and still holds THEIRS. "0 0" alone is also what
+ * a build gets that drops the local commit, or one that force-pushes.
+ */
+function assertRemoteHas(x, texts, branch = "master") {
+  for (const [file, want] of Object.entries(texts)) {
+    const path = x.dir === "." ? file : `${x.dir}/${file}`;
+    const got = git(["show", `${branch}:${path}`], x.bare);
+    assert(got.includes(want), `${file} on the remote lacks ${JSON.stringify(want)}: ${JSON.stringify(got)}`);
+  }
+  assert(!rebaseInProgress(x), "a rebase is still in progress");
+}
+
+/**
+ * Remember when these files were last written; the returned check fails if
+ * anything wrote them since. A stash that is popped again restores contents
+ * and leaves no stash entry, but it does write the files.
+ */
+function watchUntouched(x, ...files) {
+  const mtime = (f) => String(statSync(join(x.brainDir, f), { bigint: true }).mtimeNs);
+  const before = files.map(mtime);
+  return () => files.forEach((f, i) => assertEq(mtime(f), before[i], `${f} was rewritten, mtime`));
+}
+
+/** Four kinds of other agents' uncommitted work; returns the check that it survived. */
+function othersAtWork(x) {
+  writeFileSync(join(x.brainDir, "other-agent.md"), "other DIRTY\n");
+  writeFileSync(join(x.brainDir, "notes.txt"), "untracked\n");
+  writeFileSync(join(x.brainDir, "staged.md"), "staged new\n");
+  git(["add", "staged.md"], x.brainDir);
+  git(["mv", "old-name.md", "new-name.md"], x.brainDir);
+  const before = status(x);
+  const assertUntouched = watchUntouched(x, "other-agent.md", "notes.txt", "staged.md", "new-name.md");
+  return () => {
+    assertEq(status(x), before, "git status --porcelain, before vs after");
+    assertEq(read(x.brainDir, "other-agent.md"), "other DIRTY\n", "modified file");
+    assertEq(read(x.brainDir, "notes.txt"), "untracked\n", "untracked file");
+    assertEq(read(x.brainDir, "staged.md"), "staged new\n", "staged file");
+    assert(
+      existsSync(join(x.brainDir, "new-name.md")) && !existsSync(join(x.brainDir, "old-name.md")),
+      "staged rename"
+    );
+    assertEq(git(["stash", "list"], x.B), "", "stash list");
+    assertUntouched();
+  };
+}
+
+/** The push failed for good: said why, 1 ahead and 1 behind, nothing half done. */
+function assertStuck(x, line, { prefix, why }) {
+  assert(line.startsWith(prefix), `status: ${line}`);
+  for (const w of why) assert(w.test(line), `status lacks ${w}: ${line}`);
+  assertEq(aheadBehind(x), "1 1", "ahead behind");
+  assert(!rebaseInProgress(x), "a rebase is still in progress");
+  assertEq(git(["stash", "list"], x.B), "", "stash list");
+}
+
+// ── session_checkpoint: up to date BEFORE the append ────────────
+
+console.log("\n── brain-git.js + checkpoint.js on a stale clone ──\n");
+
+test("C1 checkpoint, clone 2 behind, four kinds of other agents' uncommitted work → pushed, their work exactly as it was", () => {
+  const x = fixture();
+  upstream(x, "cc.md", "cc 1\n");
+  upstream(x, "cc.md", "cc 2\n");
+  const assertOthersIntact = othersAtWork(x);
+  const r = checkpoint(x);
+  assertEq(r.git, "auto-committed + pushed", "git");
+  assertEq(aheadBehind(x), "0 0", "ahead behind");
+  assertEq(read(x.brainDir, "cc.md"), "cc 2\n", "upstream file arrived");
+  assertEq(r.commit_sha, remoteHead(x), "commit_sha vs the remote's head");
+  assertOthersIntact();
+  assertRemoteHas(x, { "opie.md": CHECKPOINT, "cc.md": "cc 2" });
+});
+
+test("C2 checkpoint, the SAME lane changed on the other machine → pushed, block lands after the other machine's line", () => {
+  const x = fixture();
+  upstream(x, "opie.md", "# opie lane\nfrom the other machine\n");
+  const r = checkpoint(x);
+  assertEq(r.git, "auto-committed + pushed", "git");
+  assertEq(aheadBehind(x), "0 0", "ahead behind");
+  const lane = git(["show", "master:opie.md"], x.bare);
+  const theirs = lane.indexOf("from the other machine");
+  assert(theirs > 0 && lane.indexOf(CHECKPOINT) > theirs, `lane on the remote: ${JSON.stringify(lane)}`);
+  assert(r.before.includes("from the other machine"), "before is not the pulled lane");
+});
+
+test("C3 checkpoint, a file changed here (uncommitted) AND upstream → not rebased, said so, file untouched", () => {
+  const x = fixture();
+  upstream(x, "cc.md", "cc 1\n");
+  writeFileSync(join(x.brainDir, "cc.md"), "cc LOCAL\n");
+  const assertUntouched = watchUntouched(x, "cc.md");
+  const r = checkpoint(x);
+  assertStuck(x, r.git, { prefix: FAILED, why: [/1 behind/, /NOT rebased/] });
+  assertEq(read(x.brainDir, "cc.md"), "cc LOCAL\n", "dirty file");
+  assertEq(r.commit_sha, git(["rev-parse", "--short", "HEAD"], x.B), "commit_sha is the local commit");
+  assertUntouched();
+});
+
+test("C4 checkpoint, the remote moves WHILE it commits, clean tree → rebased, pushed, commit_sha is the pushed commit", () => {
+  const x = fixture();
+  raceDuringCommit(x);
+  const r = checkpoint(x);
+  assertEq(r.git, "auto-committed + pushed (rebased onto 1 upstream commit first)", "git");
+  assertEq(aheadBehind(x), "0 0", "ahead behind");
+  assertEq(r.commit_sha, remoteHead(x), "commit_sha vs the remote's head");
+  const log = remoteLog(x);
+  assert(log.includes("raced in") && log.includes("opie checkpoint"), `remote log: ${log}`);
+  assertRemoteHas(x, { "opie.md": CHECKPOINT, "cc.md": "raced" });
+});
+
+test("C5 checkpoint, the remote moves while it commits, another agent's tracked file is modified → NOT rebased, file untouched", () => {
+  const x = fixture();
+  writeFileSync(join(x.brainDir, "other-agent.md"), "other DIRTY\n");
+  const assertUntouched = watchUntouched(x, "other-agent.md");
+  raceDuringCommit(x);
+  const r = checkpoint(x);
+  assertStuck(x, r.git, { prefix: FAILED, why: [/1 behind/, /NOT rebased/] });
+  assertEq(read(x.brainDir, "other-agent.md"), "other DIRTY\n", "dirty file");
+  assertEq(status(x), " M other-agent.md\n", "status");
+  assertUntouched();
+});
+
+test("C6 checkpoint returns sync; remote unreachable → sync says the pull failed, the block is still appended and committed", () => {
+  const x = fixture();
+  const first = checkpoint(x);
+  assert(typeof first.sync === "string" && !first.sync.startsWith("pull --ff-only FAILED"), `sync: ${first.sync}`);
+  git(["remote", "set-url", "origin", join(x.root, "gone.git")], x.B);
+  const r = checkpoint(x, "second", "2026-12-30 18:00");
+  assert(r.sync.startsWith("pull --ff-only FAILED"), `sync: ${r.sync}`);
+  assert(r.git.startsWith(FAILED), `git: ${r.git}`);
+  assert(read(x.brainDir, "opie.md").includes("## CHECKPOINT 2026-12-30 18:00"), "block not on disk");
+  assert(git(["show", "HEAD:opie.md"], x.B).includes("## CHECKPOINT 2026-12-30 18:00"), "block not committed");
+});
+
+test("C7 checkpoint, brain dir is a SUBDIR of the repo, clone 2 behind, other work in the subdir → pushed, work as it was", () => {
+  const x = fixture("brain");
+  upstream(x, "cc.md", "cc 1\n");
+  upstream(x, "cc.md", "cc 2\n");
+  const assertOthersIntact = othersAtWork(x);
+  const r = checkpoint(x);
+  assertEq(r.git, "auto-committed + pushed", "git");
+  assertEq(aheadBehind(x), "0 0", "ahead behind");
+  assertOthersIntact();
+  assertRemoteHas(x, { "opie.md": CHECKPOINT, "cc.md": "cc 2" });
+});
+
+// ── session_end: up to date BEFORE the commit ───────────────────
+
+test("S1 session_end, clone 1 behind, another agent's file modified → pushed, that file reported and untouched", () => {
+  const x = fixture();
+  upstream(x, "cc.md", "cc 1\n");
+  writeFileSync(join(x.brainDir, "other-agent.md"), "other DIRTY\n");
+  writeFileSync(join(x.brainDir, "opie-s1.md"), "archive\n");
+  const assertUntouched = watchUntouched(x, "other-agent.md");
+  const lines = sessionEnd(x);
+  assertEq(lines[0], "Brain commit + push: OK (opie-s1.md)", "line 0");
+  assertEq(aheadBehind(x), "0 0", "ahead behind");
+  assert(lines[1].includes("other-agent.md"), `line 1: ${lines[1]}`);
+  assertEq(read(x.brainDir, "other-agent.md"), "other DIRTY\n", "dirty file");
+  assertUntouched();
+  assertRemoteHas(x, { "opie-s1.md": "archive", "cc.md": "cc 1" });
+});
+
+test("S2 session_end, the remote moves while it commits, clean tree → rebased and pushed", () => {
+  const x = fixture();
+  writeFileSync(join(x.brainDir, "opie-s1.md"), "archive\n");
+  raceDuringCommit(x);
+  const lines = sessionEnd(x);
+  assertEq(lines[0], "Brain commit + push: OK (opie-s1.md) — rebased onto 1 upstream commit first", "line 0");
+  assertEq(aheadBehind(x), "0 0", "ahead behind");
+  assertRemoteHas(x, { "opie-s1.md": "archive", "cc.md": "raced" });
+});
+
+test("S3 session_end, own lane edited here and changed upstream → rebase undone, lane as written, no conflict markers", () => {
+  const x = fixture();
+  upstream(x, "opie.md", "# opie lane\nfrom the other machine\n");
+  writeFileSync(join(x.brainDir, "opie.md"), "# opie lane\nmine\n");
+  const lines = sessionEnd(x);
+  assertStuck(x, lines[0], {
+    prefix: "Brain commit: OK (opie.md); push FAILED",
+    why: [/1 behind/, /rebase FAILED and was undone/],
+  });
+  assertEq(read(x.brainDir, "opie.md"), "# opie lane\nmine\n", "lane");
+  assert(headSubject(x).includes("opie session end"), "HEAD is not the local commit");
+  assertEq(status(x), "", "status");
+});
+
+// ── The push step itself, through autoCommitBrainFile ───────────
+
+test("W1 write, clone 2 behind, clean tree → rebased and pushed", () => {
+  const x = fixture();
+  upstream(x, "cc.md", "cc 1\n");
+  upstream(x, "cc.md", "cc 2\n");
+  assertEq(writeLane(x), "auto-committed + pushed (rebased onto 2 upstream commits first)", "status");
+  assertEq(aheadBehind(x), "0 0", "ahead behind");
+  assertEq(git(["show", "master:opie.md"], x.bare), "# opie lane\nnew line", "lane on the remote");
+  assertEq(read(x.brainDir, "cc.md"), "cc 2\n", "upstream file");
+  assertRemoteHas(x, { "cc.md": "cc 2" });
+});
+
+test("W2 write, an older unpushed commit sits in the clone → both commits reach the remote", () => {
+  const x = fixture();
+  writeFileSync(join(x.brainDir, "opie-old.md"), "left behind\n");
+  git(["add", "opie-old.md"], x.brainDir);
+  git(["commit", "-m", "stranded earlier"], x.brainDir);
+  upstream(x, "cc.md", "cc 1\n");
+  const st = writeLane(x);
+  assert(st.startsWith("auto-committed + pushed (rebased"), `status: ${st}`);
+  assertEq(aheadBehind(x), "0 0", "ahead behind");
+  const log = remoteLog(x);
+  assert(log.includes("stranded earlier") && log.includes("updated opie.md"), `remote log: ${log}`);
+  assertRemoteHas(x, { "opie-old.md": "left behind", "opie.md": "new line", "cc.md": "cc 1" });
+});
+
+test("W3 write, an UNTRACKED file that upstream does not touch → still rebased and pushed, file untouched", () => {
+  const x = fixture();
+  upstream(x, "cc.md", "cc 1\n");
+  writeFileSync(join(x.brainDir, "notes.txt"), "untracked\n");
+  const assertUntouched = watchUntouched(x, "notes.txt");
+  assertEq(writeLane(x), "auto-committed + pushed (rebased onto 1 upstream commit first)", "status");
+  assertEq(read(x.brainDir, "notes.txt"), "untracked\n", "untracked file");
+  assertEq(status(x), "?? notes.txt\n", "status");
+  assertUntouched();
+  assertRemoteHas(x, { "opie.md": "new line", "cc.md": "cc 1" });
+});
+
+test("W4 write, an untracked file here that upstream ADDS → rebase undone, file untouched", () => {
+  const x = fixture();
+  upstream(x, "fresh.md", "from upstream\n");
+  writeFileSync(join(x.brainDir, "fresh.md"), "mine, untracked\n");
+  const assertUntouched = watchUntouched(x, "fresh.md");
+  const st = writeLane(x);
+  assertStuck(x, st, { prefix: FAILED, why: [/1 behind/, /rebase FAILED and was undone/] });
+  assertEq(read(x.brainDir, "fresh.md"), "mine, untracked\n", "untracked file");
+  assert(headSubject(x).includes("updated opie.md"), `HEAD: ${headSubject(x)}`);
+  assertEq(read(x.brainDir, "opie.md"), "# opie lane\nnew line\n", "lane");
+  assertUntouched();
+});
+
+test("W5 write, another agent's tracked file is modified (upstream did not touch it) → NOT rebased, file untouched", () => {
+  const x = fixture();
+  upstream(x, "cc.md", "cc 1\n");
+  writeFileSync(join(x.brainDir, "other-agent.md"), "other DIRTY\n");
+  const assertUntouched = watchUntouched(x, "other-agent.md");
+  const st = writeLane(x);
+  assertStuck(x, st, { prefix: FAILED, why: [/1 behind/, /NOT rebased/] });
+  assertEq(read(x.brainDir, "other-agent.md"), "other DIRTY\n", "dirty file");
+  assertEq(status(x), " M other-agent.md\n", "status");
+  assertUntouched();
+});
+
+test("W6 write, a file STAGED by another agent → NOT rebased, still staged", () => {
+  const x = fixture();
+  upstream(x, "cc.md", "cc 1\n");
+  writeFileSync(join(x.brainDir, "staged.md"), "staged new\n");
+  git(["add", "staged.md"], x.brainDir);
+  const assertUntouched = watchUntouched(x, "staged.md");
+  const st = writeLane(x);
+  assertStuck(x, st, { prefix: FAILED, why: [/NOT rebased/] });
+  assertEq(status(x), "A  staged.md\n", "status");
+  assertUntouched();
+});
+
+test("W7 write, the same lane changed upstream, clean tree → rebase undone, lane as written, no conflict markers", () => {
+  const x = fixture();
+  upstream(x, "opie.md", "# opie lane\nfrom the other machine\n");
+  const st = writeLane(x);
+  assertStuck(x, st, { prefix: FAILED, why: [/1 behind/, /rebase FAILED and was undone/] });
+  assertEq(read(x.brainDir, "opie.md"), "# opie lane\nnew line\n", "lane");
+  assertEq(status(x), "", "status");
+  assert(headSubject(x).includes("updated opie.md"), "HEAD is not the local commit");
+});
+
+test("W8 write, push refused by the remote, clone NOT behind → FAILED with git's own error line, not a hook's banner; no word of a rebase", () => {
+  const x = fixture();
+  const hooks = join(x.root, "banner-hooks");
+  mkdirSync(hooks);
+  writeFileSync(join(hooks, "pre-push"), "#!/bin/sh\necho 'guard banner: nothing to scan' >&2\nexit 0\n", { mode: 0o755 });
+  git(["config", "core.hooksPath", hooks], x.B);
+  mkdirSync(join(x.bare, "hooks"), { recursive: true });
+  writeFileSync(join(x.bare, "hooks", "pre-receive"), "#!/bin/sh\necho 'NO PUSHES TODAY' >&2\nexit 1\n", { mode: 0o755 });
+  const st = writeLane(x);
+  assert(st.startsWith(FAILED), `status: ${st}`);
+  assertEq(aheadBehind(x), "1 0", "ahead behind");
+  assert(!st.includes("push FAILED (guard banner"), `the banner is given as the reason: ${st}`);
+  assert(st.includes("failed to push"), `git's error line missing: ${st}`);
+  // Only the reason: today's advice after the dash says "pull/rebase".
+  assert(!/rebase|behind/i.test(st.split(" — ")[0]), `talks of a rebase: ${st}`);
+});
+
+test("W9 write, clone up to date → the status is exactly the old one", () => {
+  const x = fixture();
+  assertEq(writeLane(x), "auto-committed + pushed", "status");
+});
+
+test("W10 write, brain dir is a SUBDIR, clone 2 behind, clean → rebased and pushed", () => {
+  const x = fixture("brain");
+  upstream(x, "cc.md", "cc 1\n");
+  upstream(x, "cc.md", "cc 2\n");
+  assertEq(writeLane(x), "auto-committed + pushed (rebased onto 2 upstream commits first)", "status");
+  assertEq(aheadBehind(x), "0 0", "ahead behind");
+  assertRemoteHas(x, { "opie.md": "new line", "cc.md": "cc 2" });
+});
+
+test("W11 write on a branch with no upstream → FAILED as before, never throws, nothing rebased", () => {
+  const x = fixture();
+  git(["checkout", "-q", "-b", "side"], x.B);
+  const st = writeLane(x);
+  assert(st.startsWith(FAILED), `status: ${st}`);
+  assert(!rebaseInProgress(x), "rebase in progress");
+  assert(!/rebased/.test(st), `status: ${st}`);
+});
+
+test("W12 write on a branch that is not master, clone 1 behind → rebased onto ITS upstream and pushed", () => {
+  const x = fixture();
+  git(["checkout", "-q", "-b", "trunk"], x.A);
+  git(["push", "-q", "-u", "origin", "trunk"], x.A);
+  git(["fetch", "-q"], x.B);
+  git(["checkout", "-q", "-b", "trunk", "--track", "origin/trunk"], x.B);
+  upstream(x, "cc.md", "cc on trunk\n");
+  assertEq(writeLane(x), "auto-committed + pushed (rebased onto 1 upstream commit first)", "status");
+  assertEq(aheadBehind(x), "0 0", "ahead behind");
+  assert(remoteLog(x, "trunk").includes("updated opie.md"), "not on the remote's trunk");
+  assert(!remoteLog(x).includes("updated opie.md"), "landed on master");
+  assertRemoteHas(x, { "opie.md": "new line", "cc.md": "cc on trunk" }, "trunk");
+});
+
+test("W13 write, clone 1 behind, somebody's unfinished rebase folder is in the clone → left alone, the folder untouched", () => {
+  // Git names the folder after the rebase backend in use; both count.
+  for (const name of ["rebase-merge", "rebase-apply"]) {
+    const x = fixture();
+    upstream(x, "cc.md", "cc 1\n");
+    const folder = gitPath(x, name);
+    mkdirSync(folder);
+    writeFileSync(join(folder, "theirs"), "not ours\n");
+    const st = writeLane(x);
+    assert(st.startsWith(FAILED), `status: ${st}`);
+    assert(/1 behind/.test(st) && /already in progress/.test(st), `status: ${st}`);
+    assertEq(read(folder, "theirs"), "not ours\n", "their rebase folder");
+    assert(headSubject(x).includes("updated opie.md"), "HEAD is not the local commit");
+    assertEq(read(x.brainDir, "opie.md"), "# opie lane\nnew line\n", "lane");
+  }
+});
+
+// ── Cleanup + summary ───────────────────────────────────────────
+
+rmSync(scratch, { recursive: true, force: true });
+console.log(`\n${passed} passed, ${failed} failed\n`);
+process.exit(failed ? 1 : 0);
