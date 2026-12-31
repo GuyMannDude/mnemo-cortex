@@ -14,7 +14,9 @@
 //           and says to fix that first (S7 too); a push that git or a local
 //           hook refused (W29, W30) and a clone left behind (W31) keep the
 //           advice they had
-//   W32     our own rebase fails and cannot be undone: said so, no pull advised
+//   W32     our own rebase fails and cannot be undone: said so with git's error
+//           line, no pull advised
+//   W33     a LOCAL hook refuses the push after our rebase: the old status
 // Never a stash: other agents' uncommitted work is not moved, not even for a
 // moment. That is why the rows compare mtimes as well as contents.
 //
@@ -910,6 +912,9 @@ test("W32 write, clone 1 behind, the rebase fails and so does its undo → the s
   assert(rebaseInProgress(x), `no rebase folder: the abort was meant to fail: ${st}`);
   assert(st.startsWith(`${FAILED} (${GIT_LINE}`), `status: ${st}`);
   assert(st.includes("could NOT be undone"), `status hides the failed undo: ${st}`);
+  // Git ends its progress text with a CR, right before the error line.
+  assert(!st.includes("hint:"), `a hint line as the reason: ${st}`);
+  assert(st.includes("needs a hand (error: "), `git's error line missing: ${st}`);
   const advice =
     " — do NOT pull or start another rebase; run git rebase --abort by hand before anything else is written there, then pull/rebase and push manually";
   assert(st.endsWith(`${advice}${OR_SESSION_END}`), `advice: ${st}`);
@@ -920,6 +925,32 @@ test("W32 write, clone 1 behind, the rebase fails and so does its undo → the s
   assert(!rebaseInProgress(x), "the rebase folder outlived the abort by hand");
   assertEq(read(x.brainDir, "opie.md"), "# opie lane\nnew line\n", "own lane after the abort by hand");
   assertEq(aheadBehind(x), "1 1", "ahead behind");
+});
+
+test("W33 write, clone 1 behind, a LOCAL pre-push hook refuses the push that follows the rebase → the status is exactly the old one", () => {
+  const x = fixture();
+  upstream(x, "cc.md", "cc 1\n");
+  // The hook runs on the first push too, which git then refuses as behind; the
+  // push after the rebase is its second run.
+  const hooks = join(x.root, "second-look-hooks");
+  mkdirSync(hooks);
+  writeFileSync(
+    join(hooks, "pre-push"),
+    '#!/bin/sh\nruns="$(dirname "$0")/runs"\necho run >> "$runs"\n[ "$(wc -l < "$runs")" -lt 2 ] && exit 0\necho "local guard: second look says no" >&2\nexit 1\n',
+    { mode: 0o755 }
+  );
+  git(["config", "core.hooksPath", hooks], x.B);
+  const st = writeLane(x);
+  const start = `${FAILED} (rebased onto 1 upstream commit; second push FAILED (${GIT_LINE}`;
+  const end = `')) — pull/rebase and push manually${OR_SESSION_END}`;
+  assert(st.startsWith(start) && st.endsWith(end), `status: ${st}`);
+  // Between the two there is the remote's path and nothing else.
+  assert(!st.slice(start.length, -end.length).includes("'"), `more than a path in git's line: ${st}`);
+  assert(!st.includes("the remote declined"), `status blames the remote: ${st}`);
+  assert(!st.includes("helps only if"), `advice for a decline: ${st}`);
+  assertEq(read(hooks, "runs"), "run\nrun\n", "runs of the hook");
+  assertEq(aheadBehind(x), "1 0", "ahead behind");
+  assert(!rebaseInProgress(x), "a rebase is still in progress");
 });
 
 // ── Cleanup + summary ───────────────────────────────────────────
