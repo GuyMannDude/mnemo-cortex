@@ -17,6 +17,8 @@
 //   W32     our own rebase fails and cannot be undone: said so with git's error
 //           line, no pull advised
 //   W33     a LOCAL hook refuses the push after our rebase: the old status
+//   W34     a LOCAL hook passes with a gate word in its line, the remote
+//           declines: git's error line is the reason, not the local line
 // Never a stash: other agents' uncommitted work is not moved, not even for a
 // moment. That is why the rows compare mtimes as well as contents.
 //
@@ -951,6 +953,16 @@ test("W33 write, clone 1 behind, a LOCAL pre-push hook refuses the push that fol
   assertEq(read(hooks, "runs"), "run\nrun\n", "runs of the hook");
   assertEq(aheadBehind(x), "1 0", "ahead behind");
   assert(!rebaseInProgress(x), "a rebase is still in progress");
+});
+
+test("W34 write, clone NOT behind, a LOCAL pre-push hook passes and prints a gate word, the remote declines → git's error line and the remote's words, not the local line", () => {
+  const x = fixture();
+  remoteDeclines(x, "secret in lane.md");
+  localPrePush(x, "lint: 12 ok, 0 FAIL", 0);
+  const st = writeLane(x);
+  assertStatus(st, `${FAILED} (${GIT_LINE}`, `${DECLINED}: secret in lane.md)${FIX_FIRST}${OR_SESSION_END}`);
+  assert(!st.includes("lint:"), `a local check that passed, as the reason: ${st}`);
+  assertEq(aheadBehind(x), "1 0", "ahead behind");
 });
 
 // ── Cleanup + summary ───────────────────────────────────────────
