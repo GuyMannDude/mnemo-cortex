@@ -8,7 +8,7 @@
 // What the rows pin:
 //   C1-C8   session_checkpoint: pull BEFORE the append, then commit + push
 //   S1-S6   session_end: pull before it looks for changes, then commit + push
-//   W1-W16  the push step: refused while behind = rebase once, clean tree only,
+//   W1-W18  the push step: refused while behind = rebase once, clean tree only,
 //           never over an unpushed merge commit (S6 too), nor advised there
 // Never a stash: other agents' uncommitted work is not moved, not even for a
 // moment. That is why the rows compare mtimes as well as contents.
@@ -569,6 +569,8 @@ test("W13 write, clone 1 behind, somebody's unfinished rebase folder is in the c
     const st = writeLane(x);
     assert(st.startsWith(FAILED), `status: ${st}`);
     assert(/1 behind/.test(st) && /already in progress/.test(st), `status: ${st}`);
+    assert(st.includes("do NOT pull, rebase or abort"), `status does not say hands off: ${st}`);
+    assert(!st.includes("pull/rebase and push manually"), `status advises a rebase: ${st}`);
     assertEq(read(folder, "theirs"), "not ours\n", "their rebase folder");
     assert(headSubject(x).includes("updated opie.md"), "HEAD is not the local commit");
     assertEq(read(x.brainDir, "opie.md"), "# opie lane\nnew line\n", "lane");
@@ -637,6 +639,39 @@ test("W16 write, the only merge commits are ALREADY PUSHED, in the shared histor
   assert(remoteLog(y).includes("merge side side.md"), "the upstream merge is gone from the remote");
   assertEq(read(y.brainDir, "side.md"), "side\n", "file from the upstream merge");
   assertRemoteHas(y, { "opie.md": "new line", "side.md": "side" });
+});
+
+test("W17 write, clone 1 behind, an unpushed MERGE commit AND another agent's modified tracked file → names the uncommitted changes, warns against a rebase, nothing touched", () => {
+  const x = fixture();
+  mergeSideBranch(x, x.B, "side.md", "hand.md");
+  const merge = git(["rev-parse", "HEAD"], x.B);
+  upstream(x, "cc.md", "cc 1\n");
+  writeFileSync(join(x.brainDir, "other-agent.md"), "other DIRTY\n");
+  const assertUntouched = watchUntouched(x, "hand.md", "side.md", "cc.md", "other-agent.md");
+  const st = writeLane(x);
+  assert(st.startsWith(FAILED), `status: ${st}`);
+  assert(/1 behind/.test(st) && /uncommitted changes/.test(st) && /NOT rebased/.test(st), `status: ${st}`);
+  assertEq(git(["rev-parse", "HEAD~1"], x.B), merge, "the commit under ours");
+  assertEq(read(x.brainDir, "hand.md"), "made in the merge\n", "file made in the merge");
+  assertEq(status(x), " M other-agent.md\n", "git status --porcelain");
+  assert(!rebaseInProgress(x), "a rebase is still in progress");
+  assertUntouched();
+  assert(st.includes("do NOT rebase"), `status does not warn against a rebase: ${st}`);
+  assert(!st.includes("pull/rebase"), `status advises a rebase: ${st}`);
+});
+
+test("W18 write, clone NOT behind, an unpushed MERGE commit, the remote refuses the push → warns against a rebase, merge commit kept", () => {
+  const x = fixture();
+  mergeSideBranch(x, x.B, "side.md", "hand.md");
+  const merge = git(["rev-parse", "HEAD"], x.B);
+  mkdirSync(join(x.bare, "hooks"), { recursive: true });
+  writeFileSync(join(x.bare, "hooks", "pre-receive"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const st = writeLane(x);
+  assert(st.startsWith(FAILED), `status: ${st}`);
+  assertEq(aheadBehind(x), "3 0", "ahead behind");
+  assertEq(git(["rev-parse", "HEAD~1"], x.B), merge, "the commit under ours");
+  assert(st.includes("do NOT rebase"), `status does not warn against a rebase: ${st}`);
+  assert(!st.includes("pull/rebase"), `status advises a rebase: ${st}`);
 });
 
 // ── Cleanup + summary ───────────────────────────────────────────
