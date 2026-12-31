@@ -10,6 +10,8 @@
 //   S1-S6   session_end: pull before it looks for changes, then commit + push
 //   W1-W18  the push step: refused while behind = rebase once, clean tree only,
 //           never over an unpushed merge commit (S6 too), nor advised there
+//   W19-W29 a push the REMOTE declined: the status gives the remote's own words
+//           and advises no pull or rebase (S7 too), except after a lost race
 // Never a stash: other agents' uncommitted work is not moved, not even for a
 // moment. That is why the rows compare mtimes as well as contents.
 //
@@ -135,6 +137,13 @@ function raceDuringCommit(x) {
   git(["config", "core.hooksPath", hooks], x.B);
 }
 
+/** The remote declines every push; its hook prints these lines first (no quotes in them). */
+function remoteDeclines(x, ...lines) {
+  mkdirSync(join(x.bare, "hooks"), { recursive: true });
+  const print = lines.map((l) => `printf '%s\\n' '${l}' >&2\n`).join("");
+  writeFileSync(join(x.bare, "hooks", "pre-receive"), `#!/bin/sh\n${print}exit 1\n`, { mode: 0o755 });
+}
+
 // ── The three calls under test ──────────────────────────────────
 
 const DATE = "2026-12-30";
@@ -154,6 +163,13 @@ function writeLane(x) {
 
 const FAILED = "committed locally; push FAILED";
 const CHECKPOINT = "## CHECKPOINT 2026-12-30 17:00";
+const GIT_LINE = "error: failed to push some refs to '";
+// The quote closes the path in git's own line: the remote's words come right after it.
+const DECLINED = "'; the remote declined it (pre-receive hook declined)";
+const FIX_FIRST = " — a pull or a rebase will not change that; fix what the remote names, then push manually";
+const FIX_FIRST_MERGE =
+  " — a pull will not change that; fix what the remote names, then push manually (do NOT rebase, a rebase drops the merge commit)";
+const OR_SESSION_END = ", or session_end will report it";
 
 const status = (x) => gitRaw(["status", "--porcelain"], x.B);
 const headSubject = (x) => git(["log", "-1", "--format=%s"], x.B);
@@ -221,6 +237,13 @@ function assertStuck(x, line, { prefix, why }) {
   assertEq(aheadBehind(x), "1 1", "ahead behind");
   assert(!rebaseInProgress(x), "a rebase is still in progress");
   assertEq(git(["stash", "list"], x.B), "", "stash list");
+}
+
+/** The whole status but the path in git's line; `end` starts at the quote that closes the path. */
+function assertStatus(st, start, end) {
+  assert(st.startsWith(start), `status does not start ${JSON.stringify(start)}: ${st}`);
+  assert(st.endsWith(end), `status does not end ${JSON.stringify(end)}: ${st}`);
+  assert(!st.includes("pull/rebase"), `status advises a rebase: ${st}`);
 }
 
 // ── session_checkpoint: up to date BEFORE the append ────────────
@@ -414,6 +437,20 @@ test("S6 session_end, clone 1 behind and holding an unpushed MERGE commit with a
   assertUntouched();
   assert(line.includes("do NOT rebase"), `line does not warn against a rebase: ${line}`);
   assert(!line.includes("pull/rebase"), `line advises a rebase: ${line}`);
+});
+
+test("S7 session_end, clone NOT behind, the remote declines the push → own file committed, the remote's words, no pull or rebase advised", () => {
+  const x = fixture();
+  remoteDeclines(x, "NO PUSHES TODAY");
+  writeFileSync(join(x.brainDir, "opie-s7.md"), "archive\n");
+  const lines = sessionEnd(x);
+  const line = lines.find((l) => l.startsWith("Brain commit: OK ("));
+  assert(line, `no "Brain commit: OK (" line: ${JSON.stringify(lines)}`);
+  assert(line.includes(`; push FAILED (${GIT_LINE}`), `line: ${line}`);
+  // Ends there: session_end itself never says "session_end will report it".
+  assertStatus(line, "Brain commit: OK (", `${DECLINED}: NO PUSHES TODAY)${FIX_FIRST}`);
+  assertEq(git(["show", "--format=", "--name-only", "HEAD"], x.B), "opie-s7.md", "files in our commit");
+  assertEq(aheadBehind(x), "1 0", "ahead behind");
 });
 
 // ── The push step itself, through autoCommitBrainFile ───────────
@@ -672,6 +709,133 @@ test("W18 write, clone NOT behind, an unpushed MERGE commit, the remote refuses 
   assertEq(git(["rev-parse", "HEAD~1"], x.B), merge, "the commit under ours");
   assert(st.includes("do NOT rebase"), `status does not warn against a rebase: ${st}`);
   assert(!st.includes("pull/rebase"), `status advises a rebase: ${st}`);
+});
+
+// ── The remote itself declines: its words, and advice that can help ──
+
+test("W19 write, clone NOT behind, the remote declines with one line → git's error line, then the remote's words; no pull or rebase advised", () => {
+  const x = fixture();
+  remoteDeclines(x, "NO PUSHES TODAY");
+  const st = writeLane(x);
+  assertStatus(st, `${FAILED} (${GIT_LINE}`, `${DECLINED}: NO PUSHES TODAY)${FIX_FIRST}${OR_SESSION_END}`);
+  assertEq(aheadBehind(x), "1 0", "ahead behind");
+});
+
+test("W20 write, the remote declines and prints nothing → the reason ends at git's own words for it, no colon after them", () => {
+  const x = fixture();
+  remoteDeclines(x);
+  assertStatus(writeLane(x), `${FAILED} (${GIT_LINE}`, `${DECLINED})${FIX_FIRST}${OR_SESSION_END}`);
+});
+
+test("W21 write, the remote declines with four lines, one empty, one indented → joined by a bar, trimmed, the empty one dropped", () => {
+  const x = fixture();
+  remoteDeclines(x, "rule broken", "", "   secret in lane.md:3", "ask the owner");
+  const said = "rule broken | secret in lane.md:3 | ask the owner";
+  assertStatus(writeLane(x), `${FAILED} (${GIT_LINE}`, `${DECLINED}: ${said})${FIX_FIRST}${OR_SESSION_END}`);
+});
+
+// Two lines each: the bar between them counts, and no single line is over 400.
+test("W22 write, the remote's words are exactly 400 characters → shown whole, no marker", () => {
+  const x = fixture();
+  const said = ["a".repeat(199), "b".repeat(198)];
+  assertEq(said.join(" | ").length, 400, "length of the remote's words");
+  remoteDeclines(x, ...said);
+  const end = `${DECLINED}: ${said.join(" | ")})${FIX_FIRST}${OR_SESSION_END}`;
+  assertStatus(writeLane(x), `${FAILED} (${GIT_LINE}`, end);
+});
+
+test("W23 write, the remote's words are 401 characters → the first 400, then how many more", () => {
+  const x = fixture();
+  const said = ["a".repeat(199), "b".repeat(199)];
+  assertEq(said.join(" | ").length, 401, "length of the remote's words");
+  remoteDeclines(x, ...said);
+  const end = `${DECLINED}: ${said.join(" | ").slice(0, 400)} […1 more characters])${FIX_FIRST}${OR_SESSION_END}`;
+  assertStatus(writeLane(x), `${FAILED} (${GIT_LINE}`, end);
+});
+
+test("W24 write, the remote's line holds the word FAIL → git's error line still comes first, the remote's line shows once", () => {
+  const x = fixture();
+  const said = "push-guard FAIL: secret found";
+  remoteDeclines(x, said);
+  const st = writeLane(x);
+  assertStatus(st, `${FAILED} (${GIT_LINE}`, `${DECLINED}: ${said})${FIX_FIRST}${OR_SESSION_END}`);
+  assertEq(st.split(said).length - 1, 1, "times the remote's line shows");
+});
+
+test("W25 write, clone 1 behind, the remote declines the push that follows the rebase → the remote's words, no pull or rebase advised, commit kept on top of upstream", () => {
+  const x = fixture();
+  upstream(x, "cc.md", "cc 1\n");
+  remoteDeclines(x, "NO PUSHES TODAY");
+  const start = `${FAILED} (rebased onto 1 upstream commit; second push FAILED (${GIT_LINE}`;
+  assertStatus(writeLane(x), start, `${DECLINED}: NO PUSHES TODAY))${FIX_FIRST}${OR_SESSION_END}`);
+  assertEq(aheadBehind(x), "1 0", "ahead behind");
+  assert(!rebaseInProgress(x), "a rebase is still in progress");
+  assert(headSubject(x).includes("updated opie.md"), "HEAD is not the local commit");
+  assertEq(read(x.brainDir, "opie.md"), "# opie lane\nnew line\n", "lane");
+  assertEq(read(x.brainDir, "cc.md"), "cc 1\n", "upstream file");
+});
+
+test("W26 write, clone NOT behind, an unpushed MERGE commit, the remote declines → the remote's words, warns against a rebase, merge commit kept", () => {
+  const x = fixture();
+  mergeSideBranch(x, x.B, "side.md", "hand.md");
+  const merge = git(["rev-parse", "HEAD"], x.B);
+  remoteDeclines(x, "NO PUSHES TODAY");
+  const end = `${DECLINED}: NO PUSHES TODAY)${FIX_FIRST_MERGE}${OR_SESSION_END}`;
+  assertStatus(writeLane(x), `${FAILED} (${GIT_LINE}`, end);
+  assertEq(aheadBehind(x), "3 0", "ahead behind");
+  assertEq(git(["rev-parse", "HEAD~1"], x.B), merge, "the commit under ours");
+});
+
+test("W27 write, clone 1 behind, the remote moves DURING the push that follows the rebase → the remote's reason, but a pull is still the advice", () => {
+  const x = fixture();
+  upstream(x, "cc.md", "cc 1\n");
+  git(["checkout", "-b", "other"], x.A);
+  writeFileSync(join(x.A, "raced.md"), "raced in\n");
+  git(["add", "raced.md"], x.A);
+  git(["commit", "-m", "raced in"], x.A);
+  git(["push", "origin", "other"], x.A);
+  mkdirSync(join(x.bare, "hooks"), { recursive: true });
+  // Git has read the old master by now; this moves it before git writes ours.
+  writeFileSync(
+    join(x.bare, "hooks", "update"),
+    '#!/bin/sh\n[ "$1" = refs/heads/master ] && git update-ref refs/heads/master refs/heads/other\nexit 0\n',
+    { mode: 0o755 }
+  );
+  const st = writeLane(x);
+  assert(st.startsWith(`${FAILED} (rebased onto 1 upstream commit; second push FAILED (${GIT_LINE}`), `status: ${st}`);
+  // The remote really moved: a pull IS the cure here.
+  assertEq(aheadBehind(x), "1 1", "ahead behind");
+  assert(!rebaseInProgress(x), "a rebase is still in progress");
+  assert(st.endsWith(` — pull/rebase and push manually${OR_SESSION_END}`), `advice: ${st}`);
+  assert(!st.includes("will not change that"), `status says a pull cannot help: ${st}`);
+  assert(st.includes("'; the remote declined it (incorrect old value provided)"), `the remote's reason is missing: ${st}`);
+});
+
+test("W28 write, the remote's line holds control characters → each run of them is one space", () => {
+  const x = fixture();
+  mkdirSync(join(x.bare, "hooks"), { recursive: true });
+  writeFileSync(
+    join(x.bare, "hooks", "pre-receive"),
+    "#!/bin/sh\nprintf 'a\\033[31mb\\t\\tc\\177d\\n' >&2\nexit 1\n",
+    { mode: 0o755 }
+  );
+  const st = writeLane(x);
+  assert(!/[\u0000-\u001f\u007f]/.test(st), `control character in the status: ${JSON.stringify(st)}`);
+  assert(st.includes(`${DECLINED}: a`), `the remote's words are missing: ${st}`);
+  // Not the exact text: a git may itself turn ESC and DEL into visible signs.
+  assert(/: a.{1,2}\[31mb c.{1,2}d\) — /.test(st), `the remote's words: ${st}`);
+});
+
+test("W29 write, clone 1 behind, another agent's staged file, git itself refuses the push → no word of the remote declining, today's advice", () => {
+  const x = fixture();
+  upstream(x, "cc.md", "cc 1\n");
+  writeFileSync(join(x.brainDir, "staged.md"), "staged new\n");
+  git(["add", "staged.md"], x.brainDir);
+  const st = writeLane(x);
+  assertStuck(x, st, { prefix: `${FAILED} (${GIT_LINE}`, why: [/1 behind/, /NOT rebased/] });
+  assert(!st.includes("the remote declined"), `status blames the remote: ${st}`);
+  assert(st.endsWith(` — pull/rebase and push manually${OR_SESSION_END}`), `advice: ${st}`);
+  assertEq(status(x), "A  staged.md\n", "git status --porcelain");
 });
 
 // ── Cleanup + summary ───────────────────────────────────────────
