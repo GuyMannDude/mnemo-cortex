@@ -14,6 +14,8 @@
 // agent knows whether follow-up is needed.
 
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 
 function git(args, cwd, extra = {}) {
   return execFileSync("git", args, {
@@ -65,6 +67,71 @@ export function gateVerdict(err) {
 /** Marker every blocked-commit status line starts with; pageCommitBlocked keys on it. */
 export const COMMIT_BLOCKED = "🔴 Brain commit BLOCKED";
 
+/** Git's refusal to start a rebase while another one is unfinished. */
+const REBASE_THERE = /already a rebase-(merge|apply) directory/;
+
+/**
+ * Push the brain. When the push is refused and a fetch shows the clone is
+ * BEHIND its upstream, rebase the local commits onto upstream and push once
+ * more. Only a tree with no uncommitted change to a tracked file is rebased
+ * (no stash is ever made: other agents' work in progress stays where it is),
+ * only when no merge commit would be lost, and a rebase that fails is undone. Never throws.
+ * @returns {{ok: boolean, note: string}}
+ */
+function pushBrain(brainDir) {
+  let first;
+  try {
+    // Timeout so a network stall degrades to a fail-soft status instead of
+    // freezing the tool response (this runs on EVERY write).
+    git(["push"], brainDir, { timeout: 15000 });
+    return { ok: true, note: "" };
+  } catch (err) {
+    first = gateVerdict(err);
+  }
+  let behind, merges, dirty, rebaseDirs;
+  try {
+    git(["fetch", "--quiet"], brainDir, { timeout: 15000 });
+    behind = Number(git(["rev-list", "--count", "HEAD..@{u}"], brainDir));
+    merges = Number(git(["rev-list", "--count", "--merges", "@{u}..HEAD"], brainDir));
+    dirty = git(["status", "--porcelain", "--untracked-files=no"], brainDir);
+    rebaseDirs = ["rebase-merge", "rebase-apply"].map((n) =>
+      resolve(brainDir, git(["rev-parse", "--git-path", n], brainDir))
+    );
+  } catch {
+    return { ok: false, note: first };
+  }
+  if (!behind) return { ok: false, note: first };
+
+  const rebaseInProgress = () => rebaseDirs.some((d) => existsSync(d));
+  const stuck = (why) => ({ ok: false, note: `${first}; clone is ${behind} behind its upstream${why}` });
+  // Somebody else's unfinished rebase is theirs: `rebase --abort` below must
+  // only ever undo the rebase this call started.
+  const leftAlone = " and a rebase is already in progress there, so it was left alone";
+  if (rebaseInProgress()) return stuck(leftAlone);
+  if (dirty) return stuck(" and has uncommitted changes to tracked files, so it was NOT rebased");
+  // A rebase drops merge commits, and with them any edit made only in the merge.
+  if (merges) return stuck(" and holds an unpushed merge commit, which a rebase would drop, so it was NOT rebased");
+  try {
+    git(["rebase", "--no-autostash", "@{u}"], brainDir, { timeout: 30000 });
+  } catch (err) {
+    // Another process started a rebase after the check above.
+    if (stderrLines(err).some((l) => REBASE_THERE.test(l))) return stuck(leftAlone);
+    try { git(["rebase", "--abort"], brainDir); } catch { /* never started, or cannot be undone: the folder tells */ }
+    return stuck(
+      rebaseInProgress()
+        ? `; the rebase FAILED and could NOT be undone, the clone is stuck in the middle of it and needs a hand (${gateVerdict(err)})`
+        : `; the rebase FAILED and was undone (${gateVerdict(err)})`
+    );
+  }
+  const onto = `rebased onto ${behind} upstream commit${behind === 1 ? "" : "s"}`;
+  try {
+    git(["push"], brainDir, { timeout: 15000 });
+    return { ok: true, note: `${onto} first` };
+  } catch (err) {
+    return { ok: false, note: `${onto}; second push FAILED (${gateVerdict(err)})` };
+  }
+}
+
 /**
  * Stage, commit, and push a single brain file. Commits ONLY the named
  * path (pathspec commit), so unrelated staged changes are never swept up.
@@ -110,15 +177,15 @@ export function autoCommitBrainFile({ brainDir, filename, agentId, dateStr, mess
     return `auto-commit FAILED (${gateVerdict(err)}) — file IS written to disk; commit + push manually or via session_end`;
   }
 
-  try {
-    // Timeout so a network stall degrades to the fail-soft status below
-    // instead of freezing the tool response (this runs on EVERY write).
-    git(["push"], brainDir, { timeout: 15000 });
-    return "auto-committed + pushed";
-  } catch (err) {
-    return `committed locally; push FAILED (${firstLine(err)}) — pull/rebase and push manually, or session_end will report it`;
-  }
+  const pushed = pushBrain(brainDir);
+  if (pushed.ok) return pushed.note ? `auto-committed + pushed (${pushed.note})` : "auto-committed + pushed";
+  return `committed locally; push FAILED (${pushed.note}) — pull/rebase and push manually, or session_end will report it`;
 }
+
+// Other agents' uncommitted work is never stashed, whatever the clone's config
+// says. Settings, not --no-autostash: before git 2.27 a pull that does not
+// rebase refuses that flag, while a setting git does not know is ignored.
+const NO_AUTOSTASH = ["pull", "merge", "rebase"].flatMap((k) => ["-c", `${k}.autoStash=false`]);
 
 /**
  * Bring the brain up to date before a compare-and-write, so a change
@@ -134,7 +201,7 @@ export function fastForwardBrain(brainDir) {
     return "not a git repo";
   }
   try {
-    const out = git(["pull", "--ff-only", "--quiet"], brainDir, { timeout: 15000 });
+    const out = git([...NO_AUTOSTASH, "pull", "--ff-only", "--quiet"], brainDir, { timeout: 15000 });
     return out || "fast-forwarded";
   } catch (err) {
     return `pull --ff-only FAILED (${firstLine(err)})`;
@@ -215,6 +282,12 @@ export function sessionEndCommit({ brainDir, agentId, dateStr, owner }) {
   if (!insideWorkTree)
     return ["Brain commit skipped (brain dir is not a git repo)"];
 
+  // Up to date BEFORE the files are selected and committed: a commit made on
+  // a stale clone is refused at the push and leaves the clone diverged
+  // (snag-checkpoint-push-refused-no-rebase). Before the status read, because
+  // the pull can settle a staged change that upstream already holds.
+  fastForwardBrain(brainDir);
+
   let porcelain;
   try {
     // NOT the git() helper: its trim() would eat the leading status column
@@ -283,14 +356,12 @@ export function sessionEndCommit({ brainDir, agentId, dateStr, owner }) {
         ["commit", "-m", `brain: ${owner} session end — ${dateStr}`, "--", ...spec],
         brainDir
       );
-      try {
-        git(["push"], brainDir, { timeout: 15000 });
-        lines.push(`Brain commit + push: OK (${mine.join(", ")})`);
-      } catch (err) {
-        lines.push(
-          `Brain commit: OK (${mine.join(", ")}); push FAILED (${firstLine(err)}) — pull/rebase and push manually`
-        );
-      }
+      const pushed = pushBrain(brainDir);
+      lines.push(
+        pushed.ok
+          ? `Brain commit + push: OK (${mine.join(", ")})${pushed.note ? ` — ${pushed.note}` : ""}`
+          : `Brain commit: OK (${mine.join(", ")}); push FAILED (${pushed.note}) — pull/rebase and push manually`
+      );
     } catch (err) {
       // The gate did its job; make sure the verdict cannot be swallowed:
       // name the verdict (not the banner), say the file is STAGED and

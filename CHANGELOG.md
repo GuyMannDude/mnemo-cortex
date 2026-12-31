@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- MCP bridge: a checkpoint or a session end in a brain clone that was behind its remote committed on top of the old state, had its push refused, and left the clone diverged, so every later pull failed too. Both now pull before they commit. When a push is still refused because the remote moved, the bridge (also after `write_brain_file`) rebases the local commit once and pushes again, and the status line says so. A rebase that fails is undone, and a push that fails is now reported with git's own error line. Nobody's uncommitted work is stashed, whatever the clone's autostash settings are. Limits that stay: with uncommitted changes to tracked files, or with an unpushed merge commit, the clone is not rebased, and the status line says that; one clone shared by several agents is not locked against two of them writing at once; offline, a checkpoint can wait for up to three network timeouts (15 seconds each) before it answers.
+
 ## v4.29.3 — the redactor hides a value left behind a name it took; MCP bridge 2.44.0 says when the checkout is not the deployed commit; the transcript shipper stops at a dead link (2026-12-25)
 
 This release tags the 3 entries in this section (1 Added, 1 Changed,
