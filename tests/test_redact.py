@@ -410,12 +410,25 @@ def test_bare_upper_key_keeps_the_16_floor():
 
 
 def test_comma_values_stay_linear():
+    # Linear means: four times the input costs about four times the CPU; quadratic would cost
+    # sixteen. The check is that ratio (limit 8), on CPU time, best of three, so a busy machine
+    # cannot turn it red the way the old 2.0 s wall-clock limit did (2.03 s and 2.17 s seen).
+    # The larger size of each pair is the size the old test used.
     import time
-    for blob in ("password=a," * 20_000, "PASSWORD=" + "ab," * 60_000 + "(",
-                 "token=" + "a" * 5 + "," * 100_000):
-        t0 = time.perf_counter()
-        redact_text(blob)
-        assert time.perf_counter() - t0 < 2.0, blob[:12]
+
+    def cpu(blob):
+        best = float("inf")
+        for _ in range(3):
+            t0 = time.process_time()
+            redact_text(blob)
+            best = min(best, time.process_time() - t0)
+        return best
+
+    for make in (lambda n: "password=a," * (5_000 * n),
+                 lambda n: "PASSWORD=" + "ab," * (15_000 * n) + "(",
+                 lambda n: "token=" + "a" * 5 + "," * (25_000 * n)):
+        small, large = cpu(make(1)), cpu(make(4))
+        assert large < 8 * max(small, 0.005), (make(1)[:12], small, large)
 
 
 # ── v4.26.2: keys split by whitespace (snag-redactor-misses-whitespace-split-keys) ──
