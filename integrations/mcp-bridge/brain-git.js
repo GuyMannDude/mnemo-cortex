@@ -44,7 +44,9 @@ const GATE_LINE = /GATE RED|COMMIT BLOCKED|\[OVER|FAIL\b/;
 
 function stderrLines(err) {
   const msg = String((err && (err.stderr || err.message)) || err || "");
-  return msg.split("\n").map((l) => l.trim()).filter(Boolean);
+  // Git ends a progress text ("Rebasing (1/1)") with a CR, not a line feed:
+  // the error after it must still count as a line of its own.
+  return msg.split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean);
 }
 
 /** True when the failure carries a gate verdict (a hook refused the commit). */
@@ -79,6 +81,41 @@ const THEIR_REBASE_FIRST =
 const OUR_REBASE_FIRST =
   "do NOT pull or start another rebase; run git rebase --abort by hand before anything else is written there, then pull/rebase and push manually";
 
+// After a push the REMOTE declined (a hook or a rule on the far side said no).
+const REMOTE_SAID_NO =
+  "fix what the remote names, then push manually (a pull or a rebase onto the remote helps only if the remote has moved)";
+const REMOTE_SAID_NO_MERGE =
+  "fix what the remote names, then push manually (do NOT rebase, a rebase drops the merge commit; git pull --no-rebase helps only if the remote has moved)";
+const REMOTE_REJECTED = /^! \[remote rejected\] .* -> \S+ \((.*)\)$/;
+const CONTROL_RUN = /[\u0000-\u001f\u007f]+/g;
+const REMOTE_SAID_MAX = 400;
+
+/** What the remote said when IT declined the push; null when git refused by itself. */
+function remoteDeclined(err) {
+  const lines = stderrLines(err);
+  const hit = lines.map((l) => REMOTE_REJECTED.exec(l)).find(Boolean);
+  if (!hit) return null;
+  let said = lines
+    .filter((l) => l.startsWith("remote:"))
+    .map((l) => l.slice("remote:".length).replace(CONTROL_RUN, " ").trim())
+    .filter(Boolean)
+    .join(" | ");
+  if (said.length > REMOTE_SAID_MAX) {
+    said = `${said.slice(0, REMOTE_SAID_MAX)} […${said.length - REMOTE_SAID_MAX} more characters]`;
+  }
+  return { why: hit[1], said };
+}
+
+/** The reason of a failed push: git's own error line, then the remote's words when it declined. */
+function pushReason(err) {
+  const d = remoteDeclined(err);
+  if (!d) return gateVerdict(err);
+  // Git's own line only: the remote's lines come after it, once.
+  const own = stderrLines(err).filter((l) => !l.startsWith("remote:") && !REMOTE_REJECTED.test(l));
+  const base = gateVerdict({ stderr: own.join("\n") });
+  return `${base}; the remote declined it (${d.why})${d.said ? `: ${d.said}` : ""}`;
+}
+
 /**
  * Push the brain. When the push is refused and a fetch shows the clone is
  * BEHIND its upstream, rebase the local commits onto upstream and push once
@@ -88,14 +125,15 @@ const OUR_REBASE_FIRST =
  * @returns {{ok: boolean, note: string, advice?: string}} advice: what to do by hand, on every failure
  */
 function pushBrain(brainDir) {
-  let first;
+  let first, declined;
   try {
     // Timeout so a network stall degrades to a fail-soft status instead of
     // freezing the tool response (this runs on EVERY write).
     git(["push"], brainDir, { timeout: 15000 });
     return { ok: true, note: "" };
   } catch (err) {
-    first = gateVerdict(err);
+    first = pushReason(err);
+    declined = remoteDeclined(err) !== null;
   }
   let behind, merges, dirty, rebaseDirs;
   try {
@@ -110,7 +148,10 @@ function pushBrain(brainDir) {
     return { ok: false, note: first, advice: REBASE_BY_HAND };
   }
   const byHand = merges ? MERGE_BY_HAND : REBASE_BY_HAND;
-  if (!behind) return { ok: false, note: first, advice: byHand };
+  if (!behind) {
+    const advice = declined ? (merges ? REMOTE_SAID_NO_MERGE : REMOTE_SAID_NO) : byHand;
+    return { ok: false, note: first, advice };
+  }
 
   const rebaseInProgress = () => rebaseDirs.some((d) => existsSync(d));
   const stuck = (why, advice = byHand) => ({
@@ -144,7 +185,8 @@ function pushBrain(brainDir) {
     git(["push"], brainDir, { timeout: 15000 });
     return { ok: true, note: `${onto} first` };
   } catch (err) {
-    return { ok: false, note: `${onto}; second push FAILED (${gateVerdict(err)})`, advice: REBASE_BY_HAND };
+    const advice = remoteDeclined(err) ? REMOTE_SAID_NO : REBASE_BY_HAND;
+    return { ok: false, note: `${onto}; second push FAILED (${pushReason(err)})`, advice };
   }
 }
 
