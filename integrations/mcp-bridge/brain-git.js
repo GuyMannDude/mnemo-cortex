@@ -70,13 +70,22 @@ export const COMMIT_BLOCKED = "🔴 Brain commit BLOCKED";
 /** Git's refusal to start a rebase while another one is unfinished. */
 const REBASE_THERE = /already a rebase-(merge|apply) directory/;
 
+// What a failed push tells the reader to do by hand.
+const REBASE_BY_HAND = "pull/rebase and push manually";
+const MERGE_BY_HAND =
+  "merge the upstream in and push manually (git pull --no-rebase; do NOT rebase, a rebase drops the merge commit)";
+const THEIR_REBASE_FIRST =
+  "do NOT pull, rebase or abort there (an abort can drop this commit); whoever started that rebase must finish it, then push manually";
+const OUR_REBASE_FIRST =
+  "do NOT pull or start another rebase; run git rebase --abort by hand before anything else is written there, then pull/rebase and push manually";
+
 /**
  * Push the brain. When the push is refused and a fetch shows the clone is
  * BEHIND its upstream, rebase the local commits onto upstream and push once
  * more. Only a tree with no uncommitted change to a tracked file is rebased
  * (no stash is ever made: other agents' work in progress stays where it is),
  * only when no merge commit would be lost, and a rebase that fails is undone. Never throws.
- * @returns {{ok: boolean, note: string}}
+ * @returns {{ok: boolean, note: string, advice?: string}} advice: what to do by hand, on every failure
  */
 function pushBrain(brainDir) {
   let first;
@@ -98,16 +107,21 @@ function pushBrain(brainDir) {
       resolve(brainDir, git(["rev-parse", "--git-path", n], brainDir))
     );
   } catch {
-    return { ok: false, note: first };
+    return { ok: false, note: first, advice: REBASE_BY_HAND };
   }
-  if (!behind) return { ok: false, note: first };
+  const byHand = merges ? MERGE_BY_HAND : REBASE_BY_HAND;
+  if (!behind) return { ok: false, note: first, advice: byHand };
 
   const rebaseInProgress = () => rebaseDirs.some((d) => existsSync(d));
-  const stuck = (why) => ({ ok: false, note: `${first}; clone is ${behind} behind its upstream${why}` });
+  const stuck = (why, advice = byHand) => ({
+    ok: false,
+    note: `${first}; clone is ${behind} behind its upstream${why}`,
+    advice,
+  });
   // Somebody else's unfinished rebase is theirs: `rebase --abort` below must
   // only ever undo the rebase this call started.
   const leftAlone = " and a rebase is already in progress there, so it was left alone";
-  if (rebaseInProgress()) return stuck(leftAlone);
+  if (rebaseInProgress()) return stuck(leftAlone, THEIR_REBASE_FIRST);
   if (dirty) return stuck(" and has uncommitted changes to tracked files, so it was NOT rebased");
   // A rebase drops merge commits, and with them any edit made only in the merge.
   if (merges) return stuck(" and holds an unpushed merge commit, which a rebase would drop, so it was NOT rebased");
@@ -115,20 +129,22 @@ function pushBrain(brainDir) {
     git(["rebase", "--no-autostash", "@{u}"], brainDir, { timeout: 30000 });
   } catch (err) {
     // Another process started a rebase after the check above.
-    if (stderrLines(err).some((l) => REBASE_THERE.test(l))) return stuck(leftAlone);
+    if (stderrLines(err).some((l) => REBASE_THERE.test(l))) return stuck(leftAlone, THEIR_REBASE_FIRST);
     try { git(["rebase", "--abort"], brainDir); } catch { /* never started, or cannot be undone: the folder tells */ }
-    return stuck(
-      rebaseInProgress()
-        ? `; the rebase FAILED and could NOT be undone, the clone is stuck in the middle of it and needs a hand (${gateVerdict(err)})`
-        : `; the rebase FAILED and was undone (${gateVerdict(err)})`
-    );
+    if (rebaseInProgress()) {
+      return stuck(
+        `; the rebase FAILED and could NOT be undone, the clone is stuck in the middle of it and needs a hand (${gateVerdict(err)})`,
+        OUR_REBASE_FIRST
+      );
+    }
+    return stuck(`; the rebase FAILED and was undone (${gateVerdict(err)})`);
   }
   const onto = `rebased onto ${behind} upstream commit${behind === 1 ? "" : "s"}`;
   try {
     git(["push"], brainDir, { timeout: 15000 });
     return { ok: true, note: `${onto} first` };
   } catch (err) {
-    return { ok: false, note: `${onto}; second push FAILED (${gateVerdict(err)})` };
+    return { ok: false, note: `${onto}; second push FAILED (${gateVerdict(err)})`, advice: REBASE_BY_HAND };
   }
 }
 
@@ -179,7 +195,7 @@ export function autoCommitBrainFile({ brainDir, filename, agentId, dateStr, mess
 
   const pushed = pushBrain(brainDir);
   if (pushed.ok) return pushed.note ? `auto-committed + pushed (${pushed.note})` : "auto-committed + pushed";
-  return `committed locally; push FAILED (${pushed.note}) — pull/rebase and push manually, or session_end will report it`;
+  return `committed locally; push FAILED (${pushed.note}) — ${pushed.advice}, or session_end will report it`;
 }
 
 // Other agents' uncommitted work is never stashed, whatever the clone's config
@@ -360,7 +376,7 @@ export function sessionEndCommit({ brainDir, agentId, dateStr, owner }) {
       lines.push(
         pushed.ok
           ? `Brain commit + push: OK (${mine.join(", ")})${pushed.note ? ` — ${pushed.note}` : ""}`
-          : `Brain commit: OK (${mine.join(", ")}); push FAILED (${pushed.note}) — pull/rebase and push manually`
+          : `Brain commit: OK (${mine.join(", ")}); push FAILED (${pushed.note}) — ${pushed.advice}`
       );
     } catch (err) {
       // The gate did its job; make sure the verdict cannot be swallowed:
