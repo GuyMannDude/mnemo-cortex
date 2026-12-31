@@ -430,7 +430,7 @@ def test_comma_values_stay_linear():
                  lambda n: "token=" + "a" * 5 + "," * (25_000 * n)):
         small, large = cpu(make(1)), cpu(make(4))
         assert large < 8 * max(small, 0.001), (make(1)[:12], small, large)
-        assert large < 10.0, (make(1)[:12], large)   # CPU seconds; about 0.9 on IGOR, 12-30
+        assert large < 10.0, (make(1)[:12], large)   # CPU seconds; about 0.9 when this was written
 
 
 # ── v4.26.2: keys split by whitespace (snag-redactor-misses-whitespace-split-keys) ──
