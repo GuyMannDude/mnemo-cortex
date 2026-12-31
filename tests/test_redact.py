@@ -413,6 +413,7 @@ def test_comma_values_stay_linear():
     # Linear means: four times the input costs about four times the CPU; quadratic would cost
     # sixteen. The check is that ratio (limit 8), on CPU time, best of three, so a busy machine
     # cannot turn it red the way the old 2.0 s wall-clock limit did (2.03 s and 2.17 s seen).
+    # A wide CPU ceiling stays beside it, so a large linear slowdown is still caught.
     # The larger size of each pair is the size the old test used.
     import time
 
@@ -428,7 +429,8 @@ def test_comma_values_stay_linear():
                  lambda n: "PASSWORD=" + "ab," * (15_000 * n) + "(",
                  lambda n: "token=" + "a" * 5 + "," * (25_000 * n)):
         small, large = cpu(make(1)), cpu(make(4))
-        assert large < 8 * max(small, 0.005), (make(1)[:12], small, large)
+        assert large < 8 * max(small, 0.001), (make(1)[:12], small, large)
+        assert large < 10.0, (make(1)[:12], large)   # CPU seconds; about 0.9 on IGOR, 12-30
 
 
 # ── v4.26.2: keys split by whitespace (snag-redactor-misses-whitespace-split-keys) ──
