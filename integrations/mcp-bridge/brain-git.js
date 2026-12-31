@@ -112,7 +112,10 @@ function pushReason(err) {
   if (!d) return gateVerdict(err);
   // Git's own line only: the remote's lines come after it, once.
   const own = stderrLines(err).filter((l) => !l.startsWith("remote:") && !REMOTE_REJECTED.test(l));
-  const base = gateVerdict({ stderr: own.join("\n") });
+  // The remote was asked, so every local hook had passed: a gate word in a
+  // local line is no cause here. Git's error line first, the old way only without one.
+  const gitErr = own.filter((l) => /^(fatal|error):/.test(l));
+  const base = gitErr.length ? gitErr[gitErr.length - 1] : gateVerdict({ stderr: own.join("\n") });
   return `${base}; the remote declined it (${d.why})${d.said ? `: ${d.said}` : ""}`;
 }
 
