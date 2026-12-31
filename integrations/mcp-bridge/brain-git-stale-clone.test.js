@@ -7,9 +7,9 @@
 //
 // What the rows pin:
 //   C1-C8   session_checkpoint: pull BEFORE the append, then commit + push
-//   S1-S5   session_end: pull before it looks for changes, then commit + push
+//   S1-S6   session_end: pull before it looks for changes, then commit + push
 //   W1-W16  the push step: refused while behind = rebase once, clean tree only,
-//           never over an unpushed merge commit
+//           never over an unpushed merge commit (S6 too), nor advised there
 // Never a stash: other agents' uncommitted work is not moved, not even for a
 // moment. That is why the rows compare mtimes as well as contents.
 //
@@ -394,6 +394,28 @@ test("S5 session_end, own lane RENAMED and staged here, the same rename already 
   assertRemoteHas(x, { "opie-b.md": "# opie lane" });
 });
 
+test("S6 session_end, clone 1 behind and holding an unpushed MERGE commit with a file made only in the merge → own file committed, NOT rebased, the status warns against a rebase", () => {
+  const x = fixture();
+  mergeSideBranch(x, x.B, "side.md", "hand.md");
+  const merge = git(["rev-parse", "HEAD"], x.B);
+  upstream(x, "cc.md", "cc 1\n");
+  writeFileSync(join(x.brainDir, "opie-s6.md"), "archive\n");
+  const assertUntouched = watchUntouched(x, "hand.md", "side.md", "cc.md", "other-agent.md");
+  const lines = sessionEnd(x);
+  const line = lines.find((l) => l.startsWith("Brain commit: OK ("));
+  assert(line, `no "Brain commit: OK (" line: ${JSON.stringify(lines)}`);
+  assert(line.includes("merge commit") && line.includes("NOT rebased"), `line: ${line}`);
+  assertEq(read(x.brainDir, "hand.md"), "made in the merge\n", "file made in the merge");
+  assert(!rebaseInProgress(x), "a rebase is still in progress");
+  // The local commit sits right on the same merge commit.
+  assertEq(git(["rev-parse", "HEAD~1"], x.B), merge, "the commit under ours");
+  assertEq(git(["show", "--format=", "--name-only", "HEAD"], x.B), "opie-s6.md", "files in our commit");
+  assertEq(aheadBehind(x), "3 1", "ahead behind");
+  assertUntouched();
+  assert(line.includes("do NOT rebase"), `line does not warn against a rebase: ${line}`);
+  assert(!line.includes("pull/rebase"), `line advises a rebase: ${line}`);
+});
+
 // ── The push step itself, through autoCommitBrainFile ───────────
 
 test("W1 write, clone 2 behind, clean tree → rebased and pushed", () => {
@@ -578,6 +600,8 @@ test("W15 write, clone 1 behind and holding an unpushed MERGE commit with a file
   const st = writeLane(x);
   assert(st.startsWith(FAILED), `status: ${st}`);
   assert(/1 behind/.test(st) && /merge commit/.test(st) && /NOT rebased/.test(st), `status: ${st}`);
+  assert(st.includes("do NOT rebase"), `status does not warn against a rebase: ${st}`);
+  assert(!st.includes("pull/rebase"), `status advises a rebase: ${st}`);
   assertEq(read(x.brainDir, "hand.md"), "made in the merge\n", "file made in the merge");
   assertEq(git(["rev-list", "--count", "--merges", "@{u}..HEAD"], x.B), "1", "merge commits kept");
   assert(!rebaseInProgress(x), "a rebase is still in progress");
