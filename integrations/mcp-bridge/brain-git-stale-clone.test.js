@@ -6,9 +6,9 @@
 // Run: node brain-git-stale-clone.test.js
 //
 // What the rows pin:
-//   C1-C7   session_checkpoint: pull BEFORE the append, then commit + push
-//   S1-S3   session_end: pull before its own commit
-//   W1-W13  the push step: refused while behind = rebase once, clean tree only
+//   C1-C8   session_checkpoint: pull BEFORE the append, then commit + push
+//   S1-S5   session_end: pull before it looks for changes, then commit + push
+//   W1-W14  the push step: refused while behind = rebase once, clean tree only
 // Never a stash: other agents' uncommitted work is not moved, not even for a
 // moment. That is why the rows compare mtimes as well as contents.
 //
@@ -297,6 +297,19 @@ test("C7 checkpoint, brain dir is a SUBDIR of the repo, clone 2 behind, other wo
   assertRemoteHas(x, { "opie.md": CHECKPOINT, "cc.md": "cc 2" });
 });
 
+test("C8 checkpoint, clone 2 behind, pull.autoStash, merge.autoStash and rebase.autoStash all set true in the clone → pushed, other agents' work exactly as it was", () => {
+  const x = fixture();
+  upstream(x, "cc.md", "cc 1\n");
+  upstream(x, "cc.md", "cc 2\n");
+  for (const k of ["pull", "merge", "rebase"]) git(["config", `${k}.autoStash`, "true"], x.B);
+  const assertOthersIntact = othersAtWork(x);
+  const r = checkpoint(x);
+  assertEq(r.git, "auto-committed + pushed", "git");
+  assertEq(aheadBehind(x), "0 0", "ahead behind");
+  assertOthersIntact();
+  assertRemoteHas(x, { "opie.md": CHECKPOINT, "cc.md": "cc 2" });
+});
+
 // ── session_end: up to date BEFORE the commit ───────────────────
 
 test("S1 session_end, clone 1 behind, another agent's file modified → pushed, that file reported and untouched", () => {
@@ -336,6 +349,33 @@ test("S3 session_end, own lane edited here and changed upstream → rebase undon
   assertEq(read(x.brainDir, "opie.md"), "# opie lane\nmine\n", "lane");
   assert(headSubject(x).includes("opie session end"), "HEAD is not the local commit");
   assertEq(status(x), "", "status");
+});
+
+test("S4 session_end, own new file STAGED here, the same file already upstream → nothing left to commit, no BLOCKED line", () => {
+  const x = fixture();
+  upstream(x, "opie-s1.md", "archive\n");
+  writeFileSync(join(x.brainDir, "opie-s1.md"), "archive\n");
+  git(["add", "opie-s1.md"], x.brainDir);
+  const lines = sessionEnd(x);
+  assert(!lines.some((l) => /BLOCKED|FAILED/.test(l)), `lines: ${JSON.stringify(lines)}`);
+  assertEq(lines[0], "Brain commit: no changes to commit", "line 0");
+  assertEq(aheadBehind(x), "0 0", "ahead behind");
+  assertEq(status(x), "", "status");
+  assertRemoteHas(x, { "opie-s1.md": "archive" });
+});
+
+test("S5 session_end, own lane RENAMED and staged here, the same rename already upstream → nothing left to commit, no BLOCKED line", () => {
+  const x = fixture();
+  git(["mv", "opie.md", "opie-b.md"], x.A);
+  git(["commit", "-m", "renamed upstream"], x.A);
+  git(["push"], x.A);
+  git(["mv", "opie.md", "opie-b.md"], x.brainDir);
+  const lines = sessionEnd(x);
+  assert(!lines.some((l) => /BLOCKED|FAILED/.test(l)), `lines: ${JSON.stringify(lines)}`);
+  assertEq(lines[0], "Brain commit: no changes to commit", "line 0");
+  assertEq(aheadBehind(x), "0 0", "ahead behind");
+  assertEq(status(x), "", "status");
+  assertRemoteHas(x, { "opie-b.md": "# opie lane" });
 });
 
 // ── The push step itself, through autoCommitBrainFile ───────────
@@ -493,6 +533,22 @@ test("W13 write, clone 1 behind, somebody's unfinished rebase folder is in the c
     assert(headSubject(x).includes("updated opie.md"), "HEAD is not the local commit");
     assertEq(read(x.brainDir, "opie.md"), "# opie lane\nnew line\n", "lane");
   }
+});
+
+test("W14 write, clone 1 behind, the remote refuses the push that follows the rebase → FAILED, says rebased and second push FAILED, commit kept on top of upstream", () => {
+  const x = fixture();
+  upstream(x, "cc.md", "cc 1\n");
+  mkdirSync(join(x.bare, "hooks"), { recursive: true });
+  writeFileSync(join(x.bare, "hooks", "pre-receive"), "#!/bin/sh\necho 'NO PUSHES TODAY' >&2\nexit 1\n", { mode: 0o755 });
+  const st = writeLane(x);
+  assert(st.startsWith(FAILED), `status: ${st}`);
+  assert(st.includes("rebased onto 1 upstream commit; second push FAILED ("), `status: ${st}`);
+  assert(st.includes("failed to push"), `git's error line missing: ${st}`);
+  assertEq(aheadBehind(x), "1 0", "ahead behind");
+  assert(!rebaseInProgress(x), "a rebase is still in progress");
+  assert(headSubject(x).includes("updated opie.md"), "HEAD is not the local commit");
+  assertEq(read(x.brainDir, "opie.md"), "# opie lane\nnew line\n", "lane");
+  assertEq(read(x.brainDir, "cc.md"), "cc 1\n", "upstream file");
 });
 
 // ── Cleanup + summary ───────────────────────────────────────────
