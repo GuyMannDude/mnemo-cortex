@@ -1030,7 +1030,8 @@ class _NoFromTimestamp(datetime):   # Windows: OSError 22 for a time its C libra
 
 @pytest.fixture
 def no_fromtimestamp(monkeypatch):
-    monkeypatch.setattr("agentb.transcripts.datetime", _NoFromTimestamp)
+    for module in ("transcripts", "capture_gate", "provenance"):
+        monkeypatch.setattr(f"agentb.{module}.datetime", _NoFromTimestamp, raising=False)
 
 
 @pytest.mark.parametrize("ts", [pytest.param(row[2], id=row[0].replace("pause", "stub")) for row in _PAUSE if row[2]])
