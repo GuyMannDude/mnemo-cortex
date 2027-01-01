@@ -8,11 +8,13 @@ CHANGELOG v2.10.0 for the design rationale and feature set.
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import time
-from datetime import datetime, timezone
 from typing import Optional
+
+from agentb.capture_gate import utc_iso
 
 
 VALID_SOURCES = {"user", "tool", "inferred", "brain", "migrated"}
@@ -153,7 +155,9 @@ def compute_stale_warning(
 ) -> Optional[dict]:
     """Return a structured stale_warning dict if the record is past its
     category's warn threshold, else None. Perpetual categories (doctrine,
-    incident, identity, decision, idea) never return a warning."""
+    incident, identity, decision, idea) never return a warning. Never raises:
+    a created_at that is no finite number is read as none, and one that UTC
+    has no date for still warns, without the date."""
     if not category or category not in DECAY_THRESHOLDS:
         return None
     if not created_at:
@@ -163,7 +167,13 @@ def compute_stale_warning(
     if not warn_days:
         return None
 
-    age_seconds = time.time() - float(created_at)
+    try:
+        created = float(created_at)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(created):
+        return None
+    age_seconds = time.time() - created
     if age_seconds < 0:
         return None
     age_days = age_seconds / 86400.0
@@ -172,9 +182,10 @@ def compute_stale_warning(
 
     stale_days = thresholds.get("stale", warn_days * 1.5)
     severity = "stale" if age_days >= stale_days else "warn"
-    created_iso = datetime.fromtimestamp(
-        float(created_at), tz=timezone.utc
-    ).strftime("%Y-%m-%d")
+    try:
+        created_date = utc_iso(created)[:10]
+    except (ValueError, OverflowError):
+        created_date = "an unknown date"
 
     return {
         "category": category,
@@ -182,7 +193,7 @@ def compute_stale_warning(
         "threshold_days": warn_days,
         "severity": severity,
         "message": (
-            f"{category.upper()} fact from {created_iso} "
+            f"{category.upper()} fact from {created_date} "
             f"({int(age_days)} days old). Verify with a tool call before acting."
         ),
     }

@@ -42,7 +42,7 @@ import logging
 import os
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, Optional, Union
 
@@ -120,6 +120,16 @@ def to_epoch(value: TimeLike) -> Optional[float]:
             dt = dt.replace(tzinfo=timezone.utc)
         t = dt.timestamp()
     return t if EPOCH_MIN <= t < EPOCH_MAX else None
+
+
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def utc_iso(t: float) -> str:
+    """Epoch seconds -> UTC ISO. Counted from EPOCH and not by fromtimestamp,
+    which on Windows raises OSError for times it cannot convert (year 3500).
+    ValueError or OverflowError when UTC has no date for t."""
+    return (EPOCH + timedelta(seconds=t)).isoformat().replace("+00:00", "Z")
 
 
 def clock_trusted(client_now: TimeLike, now: Optional[float] = None) -> bool:

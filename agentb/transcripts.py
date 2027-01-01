@@ -41,10 +41,11 @@ import threading
 import zlib
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from agentb.capture_gate import to_epoch, utc_iso
 from agentb.fsutil import atomic_write_bytes, atomic_write_text
 from agentb.redact import REPLACEMENT_FMT, redact_obj, redact_text
 
@@ -448,16 +449,6 @@ FILTER_KEYS = ("filter_consumed_bytes", "withheld_ranges", "withheld_lines",
                "lines_clock_trusted")
 
 
-EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
-
-
-def _utc_iso(t: float) -> str:
-    """Epoch seconds -> UTC ISO. Counted from EPOCH and not by fromtimestamp,
-    which on Windows raises OSError for times it cannot convert (year 3500).
-    ValueError or OverflowError when UTC has no date for t."""
-    return (EPOCH + timedelta(seconds=t)).isoformat().replace("+00:00", "Z")
-
-
 def _line_time(line: bytes) -> Optional[float]:
     try:
         obj = json.loads(line)
@@ -504,7 +495,7 @@ def _stub(line: bytes, window_id: str, t: Optional[float]) -> bytes:
         pass
     if t is not None:
         try:
-            stub["ts"] = _utc_iso(t)
+            stub["ts"] = utc_iso(t)
         except (ValueError, OverflowError, OSError):    # UTC has no date for it
             pass
     return json.dumps(stub, separators=(",", ":")).encode("utf-8")
@@ -1086,11 +1077,10 @@ def pointer_time(value) -> Optional[str]:
     None. first_ts / last_ts are copied from the lines as written, so they
     can hold any text; this keeps only the time. Parsed by the capture
     gate's to_epoch (bounded: never raises, None outside its range)."""
-    from agentb.capture_gate import to_epoch
     t = to_epoch(value) if isinstance(value, str) else None
     if t is None:
         return None
-    return _utc_iso(t)
+    return utc_iso(t)
 
 
 def pointer_text_free(manifest: dict, session_id: str, seat: Optional[str]) -> str:
