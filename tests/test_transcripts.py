@@ -11,6 +11,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -23,7 +24,7 @@ from agentb.config import (
 )
 from agentb.transcripts import (
     TranscriptArchive, TranscriptConflict, parse_transcript,
-    validate_transcript_id, parent_of, pointer_text,
+    validate_transcript_id, parent_of, pointer_text, pointer_time, _line_time, _stub,
 )
 
 SID = "0f8fad5b-d9cb-469f-a165-70867728950e"
@@ -1019,3 +1020,49 @@ def test_paused_line_with_a_time_off_the_calendar_is_withheld(tmp_path, ts, want
         assert json.loads(got[0]) == stub
         assert "quiet" not in got[0]
     _assert_second_pass_changes_nothing(arc)
+
+
+class _NoFromTimestamp(datetime):   # Windows: OSError 22 for a time its C library cannot convert; here for every time
+    @classmethod
+    def fromtimestamp(cls, *args, **kw):
+        raise OSError(22, "Invalid argument")
+
+
+@pytest.fixture
+def no_fromtimestamp(monkeypatch):
+    monkeypatch.setattr("agentb.transcripts.datetime", _NoFromTimestamp)
+
+
+@pytest.mark.parametrize("ts", [pytest.param(row[2], id=row[0].replace("pause", "stub")) for row in _PAUSE if row[2]])
+def test_stub_keeps_its_time_without_fromtimestamp(no_fromtimestamp, ts):
+    line = _u("quiet", timestamp=ts).encode()
+    assert json.loads(_stub(line, "w", _line_time(line))) == {
+        "type": "mnemo-withheld", "window": "w", "was": "user", "ts": ts}
+
+
+def test_pointer_time_without_fromtimestamp(no_fromtimestamp):
+    assert pointer_time("3500-01-01T00:00:00Z") == "3500-01-01T00:00:00Z"
+
+
+# Both ends of the range to_epoch lets through.
+@pytest.mark.parametrize("value, want", [
+    pytest.param("2020-01-01T00:00:00Z", "2020-01-01T00:00:00Z", id="lowest"),
+    pytest.param("2019-12-31T23:59:59.999999Z", None, id="under the lowest"),
+    pytest.param("5138-11-16T09:46:39Z", "5138-11-16T09:46:39Z", id="last second"),
+    pytest.param("5138-11-16T09:46:40Z", None, id="top")])
+def test_pointer_time_at_the_ends_of_its_range(value, want):
+    assert pointer_time(value) == want
+
+
+# No client_now: the text-free pointer, the one that renders the times again.
+@pytest.mark.parametrize("times", [
+    pytest.param(["3500-01-01T00:00:00Z"], id="only time"),
+    pytest.param(["2026-09-22T10:00:00Z", "3500-01-01T00:00:00Z"], id="latest time")])
+def test_upload_with_a_far_time_is_answered_without_fromtimestamp(client, tmp_path, no_fromtimestamp, times):
+    raw = "".join(_u("hello", timestamp=ts) + "\n" for ts in times).encode()
+    r = TestClient(client.app, raise_server_exceptions=False).post(
+        "/transcripts", params={"agent_id": "cc", "session_id": SID}, content=raw)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "archived" and r.json()["pointer"] == "archived"
+    [memory] = _memories(tmp_path)
+    assert f"{times[0]} to {times[-1]}" in memory["summary"]
