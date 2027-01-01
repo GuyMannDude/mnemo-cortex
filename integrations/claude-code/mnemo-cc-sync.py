@@ -54,7 +54,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 MNEMO_URL = os.environ.get("MNEMO_URL", "http://localhost:50001").rstrip("/")
@@ -361,17 +361,8 @@ def read_windows(since: float | None = None) -> list:
     return windows
 
 
-# The range the server takes as an event time: a copy of EPOCH_MIN and
-# EPOCH_MAX in agentb/capture_gate.py (this script cannot import agentb). It
-# answers 422 to an event_span outside it.
-EPOCH_MIN = 1_577_836_800.0
-EPOCH_MAX = 1e11
-EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
-
-
 def to_epoch(value) -> float | None:
-    """An ISO-8601 line time -> epoch seconds; None when it cannot be read or
-    is outside [EPOCH_MIN, EPOCH_MAX): that line has no event time."""
+    """An ISO-8601 line time -> epoch seconds; None when it cannot be read."""
     if not isinstance(value, str) or not value.strip():
         return None
     try:
@@ -380,13 +371,11 @@ def to_epoch(value) -> float | None:
         return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    t = dt.timestamp()
-    return t if EPOCH_MIN <= t < EPOCH_MAX else None
+    return dt.timestamp()
 
 
 def iso(epoch: float) -> str:
-    # Not fromtimestamp: on Windows it raises for a far time (year 3500).
-    return (EPOCH + timedelta(seconds=epoch)).isoformat()
+    return datetime.fromtimestamp(epoch, timezone.utc).isoformat()
 
 
 def seat_for(key: str) -> str | None:
