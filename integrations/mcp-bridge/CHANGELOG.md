@@ -12,6 +12,33 @@
 > through those releases. The full history is in the main repo
 > [CHANGELOG.md](../../CHANGELOG.md).
 
+## 2.44.1 — 2026-12-31 — a checkpoint and a session end pull before they commit
+
+**Why.** In a brain clone that was behind its remote, both committed on top of
+the old state, had the push refused, and left the clone diverged, so every
+later pull failed too. And when the remote itself declined a push, the status
+line advised a pull or rebase, which does not help there.
+
+**What.**
+- `session_checkpoint` and `session_end` pull before they commit.
+- A push still refused because the remote moved (also after `write_brain_file`):
+  the local commit is rebased once and pushed again, and the status line says
+  so. A rebase that fails is undone.
+- A push that fails is reported with git's own error line. When the remote
+  declined it (a protected branch, a secret scan, a hook on the far side), the
+  remote's own words follow, at most 400 characters, and, when the clone is not
+  behind, the advice is to fix what the remote names.
+- A failed rebase is reported with git's error line where git had put it right
+  after its progress text, not with one of git's hint lines.
+- Nobody's uncommitted work is stashed, whatever the clone's autostash settings.
+
+**Limits.** With uncommitted changes to tracked files, or with an unpushed
+merge commit, the clone is not rebased, and the status line says that. One
+clone shared by several agents is not locked against two of them writing at
+once. Offline, a checkpoint can wait for up to three network timeouts (15
+seconds each) before it answers. Claude Desktop bundle not rebuilt: it stays
+on 2.43.1.
+
 ## 2.44.0 — 2026-12-10 — the bridge says when it is not serving the deployed commit
 
 **Why.** Every seat starts `node <live checkout>/integrations/mcp-bridge/server.js`.

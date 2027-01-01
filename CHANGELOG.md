@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## v4.29.4 — the redactor hides secrets in JSON inside a string, the tail of a private key and a value the words before it give away; odd transcript lines no longer stop an upload; MCP bridge 2.44.1 pulls before it commits (2026-12-31)
+
+This release tags the 11 entries in this section (all Fixed), everything
+on `master` since v4.29.3 as of this release. The changes made for the
+release itself are the version numbers. The MCP bridge is 2.44.1 (the two
+MCP bridge entries). The Claude Desktop bundle (`mnemo-cortex.mcpb`) is
+unchanged and still holds bridge 2.43.1.
+
+**Upgrading?** Update the server and restart it. At that start every
+archived transcript is redacted again under the new rules
+(`REDACTION_VERSION` 8 → 12, in one go), in the background while the
+server is already answering (the Redactor entries say what is skipped).
+Only archived transcripts are redacted again: a memory or a fact saved
+before this release keeps the text it was saved with. A secret that was
+readable before should be changed at its source; hiding it now does not
+undo that. A bridge run from a checkout is loaded when the MCP client
+starts, so restart the client to get 2.44.1. The Claude Desktop bundle
+stays on bridge 2.43.1.
+
 ### Fixed
 
 - Transcript archive: a text or a tool id of an odd type no longer stops an upload. A text block whose `text` was a number, a list or an object, or a tool result whose `tool_use_id` was a list, raised an error, and the session could not be archived. Such a text is now read as the strings in it, joined by line breaks; numbers and the key names of an object are left out, and with no string in it there is no turn. A tool result whose `tool_use_id` is no string keeps its text and has no tool name. The stored line stays as it was. Also: under a capture pause, an event time that falls in year 0 or year 10000 once it is turned into UTC raised an error too; the line is now withheld like any other, and its placeholder carries no time.
