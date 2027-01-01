@@ -13,7 +13,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { autoCommitBrainFile } from "./brain-git.js";
+import { autoCommitBrainFile, fastForwardBrain } from "./brain-git.js";
 import { assess, budgetWarning } from "./write-budget.js";
 
 export const MIN_SUMMARY_CHARS = 400;
@@ -74,10 +74,14 @@ function headSha(brainDir) {
  * Never throws on git failure (brain-git.js is fail-soft); throws only if
  * the lane cannot be read or written, which the caller reports.
  *
- * @returns {{lane: string|null, git: string, commit_sha: string|null,
+ * @returns {{lane: string|null, git: string, sync: string, commit_sha: string|null,
  *            lane_check: "green"|"red"|"n/a", status: string, warning: string|null}}
  */
 export function appendCheckpointToLane({ brainDir, ownedLanes, line, ts, agentId, dateStr }) {
+  // Up to date BEFORE the lane is picked and read: the block then lands on the
+  // lane as the other machine left it (it may have renamed it), and the commit
+  // is not made on a stale clone.
+  const sync = fastForwardBrain(brainDir);
   let lane = null;
   for (const c of ownedLanes) {
     if (existsSync(join(brainDir, c))) { lane = c; break; }
@@ -86,6 +90,7 @@ export function appendCheckpointToLane({ brainDir, ownedLanes, line, ts, agentId
     return {
       lane: null,
       git: `no lane file found (${ownedLanes.join(", ")}) — nothing appended`,
+      sync,
       commit_sha: null,
       lane_check: "n/a",
       status: "n/a",
@@ -106,5 +111,5 @@ export function appendCheckpointToLane({ brainDir, ownedLanes, line, ts, agentId
   const committed = git.startsWith("auto-committed") || git.startsWith("committed locally");
   const verdict = laneVerdict({ filename: lane, content: after, ownedLanes });
   // before/after let write_brain_file's guard judge the append without a re-read.
-  return { lane, git, commit_sha: committed ? headSha(brainDir) : null, before, after, ...verdict };
+  return { lane, git, sync, commit_sha: committed ? headSha(brainDir) : null, before, after, ...verdict };
 }

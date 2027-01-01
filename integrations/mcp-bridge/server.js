@@ -2161,6 +2161,7 @@ server.registerTool(
           agentId: AGENT_ID,
           dateStr: localDateOnly(),
         });
+        if (lane.sync) noteSync(lane.sync);
         // The append changed the lane under this session's own feet: re-record
         // it or the session-end write_brain_file gets refused. ONLY when the
         // pre-append copy was what this session saw — if another writer got

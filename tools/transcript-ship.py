@@ -7,7 +7,7 @@ Walks every *.jsonl under each --root (a Claude Code projects dir, a Cowork
 transcript import dir, a mirror of either), skips files unchanged since the
 last run, and POSTs new or grown ones gzip-compressed. The server does the
 parsing, redaction and indexing; it tolerates unknown line types and bad
-lines, so this script never reads the content.
+lines, so this script reads content only to find appended bookkeeping (below).
 
 Session ids come from the file layout Claude Code writes:
   <root>/**/<uuid>.jsonl                          -> <uuid>
@@ -20,7 +20,8 @@ whose bytes hash the same is skipped after hashing. A 409 (the server holds
 a different file under that session id) is recorded with the sha, so the
 same bytes are not re-posted every run; the file retries once it changes.
 A file whose only change since its last good ship is appended bookkeeping
-lines (BOOKKEEPING_TYPES) is skipped and its state left as it was, so the next
+lines (BOOKKEEPING_TYPES, an empty atis-latch, or a REPEAT_FIELDS line with no
+text or text already shipped) is skipped and its state left as it was, so the next
 real line ships the whole file (SKIP-BOOKKEEPING, counted skipped_bookkeeping).
 
 Capture pauses (item 18c'): every POST carries this machine's clock
@@ -112,16 +113,41 @@ def ascii_only(text: str) -> str:
 
 
 # Line types an app appends to a session file with no turn in it. ALLOW-list:
-# only types proven to be bookkeeping. cost-state = cost/duration totals, the
-# one line a Claude Desktop relaunch appends to every session it holds (S564;
-# probe of 578 real files 2026-12-10: never two without real turns between).
-BOOKKEEPING_TYPES = frozenset({"cost-state"})
+# only types proven to be bookkeeping. A Claude Desktop relaunch appends these,
+# the REPEAT_FIELDS types and an empty atis-latch to every session it holds
+# (S564 saw cost-state only; the others were seen 2026-12-29).
+BOOKKEEPING_TYPES = frozenset({"cost-state", "data-flow-records", "api-request-route"})
+
+# Types that carry typed text, and the field that holds it. The app writes the
+# same text again on a relaunch: bookkeeping only when that text already stands
+# in a shipped line of the same type, or when the line has no such field.
+REPEAT_FIELDS = {"last-prompt": "lastPrompt", "custom-title": "customTitle",
+                 "agent-name": "agentName"}
+
+
+def _repeat_texts(data: bytes) -> set[tuple[str, str]]:
+    """(type, text) of every REPEAT_FIELDS line in `data`; other lines and
+    lines that do not parse are passed over."""
+    found = set()
+    for line in data.split(b"\n"):
+        try:
+            obj = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        kind = obj.get("type") if isinstance(obj, dict) else None
+        if isinstance(kind, str) and kind in REPEAT_FIELDS:
+            text = obj.get(REPEAT_FIELDS[kind])
+            if isinstance(text, str):
+                found.add((kind, text))
+    return found
 
 
 def bookkeeping_only_append(raw: bytes, prev: dict) -> str | None:
     """Why `raw` need not be re-sent, or None to send it. Skip only when the
     last good ship's bytes are unchanged and everything after them is whole,
-    parseable lines of BOOKKEEPING_TYPES. Unsure = send."""
+    parseable lines, each one a BOOKKEEPING_TYPES line, an atis-latch with an
+    empty atis, or a REPEAT_FIELDS line with no text or with text those bytes
+    already hold under the same type. Unsure = send."""
     size = prev.get("size")
     if prev.get("status") not in ("archived", "replaced", "unchanged") \
             or not isinstance(size, int):
@@ -131,15 +157,32 @@ def bookkeeping_only_append(raw: bytes, prev: dict) -> str | None:
             or hashlib.sha256(head).hexdigest() != prev.get("sha256"):
         return None
     lines = tail[:-1].split(b"\n")
+    types, repeats = set(), set()
     for line in lines:
         try:
             obj = json.loads(line)
         except (ValueError, RecursionError):
             return None
-        if not isinstance(obj, dict) or obj.get("type") not in BOOKKEEPING_TYPES:
+        kind = obj.get("type") if isinstance(obj, dict) else None
+        if not isinstance(kind, str):
             return None
-    types = ", ".join(sorted({json.loads(ln)["type"] for ln in lines}))
-    return f"only {len(lines)} appended bookkeeping line(s) ({types}) since the last ship"
+        if kind in REPEAT_FIELDS:
+            field = REPEAT_FIELDS[kind]
+            if field in obj:
+                if not isinstance(obj[field], str):
+                    return None
+                repeats.add((kind, obj[field]))
+        elif kind == "atis-latch":
+            if obj.get("atis") != "":
+                return None
+        elif kind not in BOOKKEEPING_TYPES:
+            return None
+        types.add(kind)
+    # The shipped part can be many MB: read it only when a repeat needs it.
+    if repeats and not repeats <= _repeat_texts(head):
+        return None
+    return (f"only {len(lines)} appended bookkeeping line(s) ({', '.join(sorted(types))}) "
+            f"since the last ship")
 
 
 def _count_unchanged(prev: dict, key: str, counts: dict) -> None:
