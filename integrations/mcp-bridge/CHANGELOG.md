@@ -23,7 +23,8 @@ line advised a pull or rebase, which does not help there.
 - `session_checkpoint` and `session_end` pull before they commit.
 - A push still refused because the remote moved (also after `write_brain_file`):
   the local commit is rebased once and pushed again, and the status line says
-  so. A rebase that fails is undone.
+  so. A rebase that fails is undone; if it cannot be undone, the status line says
+  the clone is stuck in the middle of it and how to get it out by hand.
 - A push that fails is reported with git's own error line. When the remote
   declined it (a protected branch, a secret scan, a hook on the far side), the
   remote's own words follow, at most 400 characters, and, when the clone is not
